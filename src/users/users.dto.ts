@@ -1,8 +1,7 @@
 import { plainToInstance, Transform, Type } from "class-transformer";
 import { IsArray, IsDate, IsNumber, IsString, ValidateNested } from "class-validator";
 
-
-export class UsersDTO {
+export class UpdateUserDTO {
     @IsString()
     identification!: string;
     @IsString()
@@ -19,6 +18,11 @@ export class UsersDTO {
     address!: string;
     @IsString()
     phone!: string;
+    @Transform(({ value }) => new Date(value))
+    @IsDate()
+    birthday!: Date;
+}
+export class CreateUsersDTO extends UpdateUserDTO {
     @IsNumber()
     dojoId!: number;
     @Transform(({ value }) => {
@@ -29,9 +33,6 @@ export class UsersDTO {
     @IsNumber({}, { each: true })
     @Type(() => Number)
     rolesIds!: number[];
-    @Transform(({ value }) => new Date(value))
-    @IsDate()
-    birthday!: Date;
     @Transform(({ value }) => new Date(value))
     @IsDate()
     enrollmentDate!: Date;
@@ -66,17 +67,30 @@ export class UserPassword {
 }
 
 
-export class UsersPayloadDto {
+export class CreateUserPayloadDTO {
     @Transform(({ value }) => {
         const parsedValue = typeof value === 'string'
             ? JSON.parse(value)
             : value;
 
-        return plainToInstance(UsersDTO, parsedValue);
+        return plainToInstance(CreateUsersDTO, parsedValue);
     })
     @ValidateNested()
-    @Type(() => UsersDTO)
-    userData!: UsersDTO;
+    @Type(() => CreateUsersDTO)
+    userData!: CreateUsersDTO;
+}
+
+export class UpdateUserPayloadDTO {
+    @Transform(({ value }) => {
+        const parsedValue = typeof value === 'string'
+            ? JSON.parse(value)
+            : value;
+
+        return plainToInstance(UpdateUserDTO, parsedValue);
+    })
+    @ValidateNested()
+    @Type(() => UpdateUserDTO)
+    userData!: UpdateUserDTO;
 }
 
 
@@ -87,42 +101,42 @@ export interface UserRoleInToken {
 }
 
 export interface UserTokenDecode {
-    id:             number;
+    id: number;
     identification: string;
-    name:           string;
-    lastName:       string;
-    email:          string;
-    username:       string;
-    address:        string;
-    phone:          string;
-    sex:            string;
-    dojoId:         number;
-    birthday:       Date;
-    profileImg:     string;
-    active:         boolean;
-    deleted:        boolean;
-    createdAt:      Date;
+    name: string;
+    lastName: string;
+    email: string;
+    username: string;
+    address: string;
+    phone: string;
+    sex: string;
+    dojoId: number;
+    birthday: Date;
+    profileImg: string;
+    active: boolean;
+    deleted: boolean;
+    createdAt: Date;
     enrollmentDate: Date;
-    roles:          UserRoleInToken[];
-    dojo:           Dojo;
-    iat:            number;
-    exp:            number;
+    roles: UserRoleInToken[];
+    dojo: Dojo;
+    iat: number;
+    exp: number;
 }
 
 export interface Dojo {
-    id:          number;
-    dojo:        string;
-    phone:       string;
+    id: number;
+    dojo: string;
+    phone: string;
     description: string;
-    address:     string;
-    logo:        string;
-    latitude:    number;
-    longitude:   number;
-    code:        string;
-    createdAt:   Date;
+    address: string;
+    logo: string;
+    latitude: number;
+    longitude: number;
+    code: string;
+    createdAt: Date;
 }
 
 export interface Rol {
-    id:  number;
+    id: number;
     rol: string;
 }

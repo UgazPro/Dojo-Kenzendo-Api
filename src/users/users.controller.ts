@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UsersService } from './users.service';
-import { UserPassword, UsersDTO, UsersPayloadDto } from './users.dto';
+import { CreateUserPayloadDTO, UpdateUserPayloadDTO, UserPassword } from './users.dto';
 import { Roles } from '@/guards/roles/roles.decorator';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -61,7 +61,7 @@ export class UsersController {
     async updateProfileInfo(
         @Req() req: any,
         @CurrentUser() user,
-        @Body() payload: UsersPayloadDto,
+        @Body() payload: UpdateUserPayloadDTO,
         @UploadedFile() file?: Express.Multer.File,
     ) {
         const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
@@ -115,7 +115,7 @@ export class UsersController {
     }))
     async createUser(
         @Req() req: any,
-        @Body() payload: UsersPayloadDto,
+        @Body() payload: CreateUserPayloadDTO,
         @CurrentUser() user,
         @UploadedFile() file?: Express.Multer.File,
     ) {
@@ -164,7 +164,7 @@ export class UsersController {
     async updateUser(
         @Req() req: any,
         @Param('id', ParseIntPipe) id: number,
-        @Body() user: UsersPayloadDto,
+        @Body() user: UpdateUserPayloadDTO,
         @UploadedFile() file?: Express.Multer.File) {
         const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
         return await this.userService.updateUser(user.userData, id, profileImg);

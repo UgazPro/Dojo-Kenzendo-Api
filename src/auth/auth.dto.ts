@@ -1,6 +1,5 @@
 import { IsDate, IsNumber, IsString } from "class-validator";
 import { DtoBaseResponse } from "../utilities/base.dto";
-import { UsersDTO } from "@/users/users.dto";
 import { Transform } from "class-transformer";
 
 export class LoginDTO {

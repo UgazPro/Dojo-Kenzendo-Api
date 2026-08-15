@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { badResponse, baseResponse } from '../utilities/base.dto';
-import { UsersDTO, UserTokenDecode } from './users.dto';
+import { CreateUsersDTO, UpdateUserDTO, UserTokenDecode } from './users.dto';
 import * as bcrypt from 'bcryptjs';
 
 @Injectable()
@@ -372,7 +372,7 @@ export class UsersService {
         }
     }
 
-    async createUser(user: UsersDTO, profileImg: string, currentUser: UserTokenDecode) {
+    async createUser(user: CreateUsersDTO, profileImg: string, currentUser: UserTokenDecode) {
         try {
             const isAdmin = currentUser.roles?.some(r => r.rol.rol === 'Administrador');
             const dojoId = isAdmin ? user.dojoId : currentUser.dojoId;
@@ -456,7 +456,7 @@ export class UsersService {
         }
     }
 
-    async updateUser(user: UsersDTO, id: number, profileImg: string) {
+    async updateUser(user: UpdateUserDTO, id: number, profileImg: string) {
         try {
             const userUpdated = await this.prismaService.users.update({
                 data: {
@@ -478,12 +478,12 @@ export class UsersService {
                 include: this.buildUserResponseInclude(),
             });
 
-            await this.prismaService.userRanks.updateMany({
-                where: { userId: id },
-                data: {
-                    currentRankId: user.martialArtRank[0].rankId,
-                }
-            })
+            // await this.prismaService.userRanks.updateMany({
+            //     where: { userId: id },
+            //     data: {
+            //         currentRankId: user.martialArtRank[0].rankId,
+            //     }
+            // })
 
             baseResponse.data = userUpdated;
             baseResponse.message = 'Usuario actualizado correctamente';
