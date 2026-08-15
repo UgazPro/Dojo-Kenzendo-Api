@@ -4,6 +4,13 @@ import { badResponse, baseResponse } from '../utilities/base.dto';
 import { CreateUsersDTO, UpdateUserDTO, UserTokenDecode } from './users.dto';
 import * as bcrypt from 'bcryptjs';
 
+export function resolveTokenRoleNames(user: UserTokenDecode | undefined | null): string[] {
+    const roles = user?.roles ?? [];
+    return roles
+        .map(r => typeof r.rol === 'string' ? r.rol : r.rol?.rol)
+        .filter((r): r is string => !!r);
+}
+
 @Injectable()
 
 export class UsersService {
@@ -11,6 +18,18 @@ export class UsersService {
     constructor(
         private prismaService: PrismaService
     ) { }
+
+    private async getUserRoleNames(user: UserTokenDecode): Promise<string[]> {
+        const fromToken = resolveTokenRoleNames(user);
+        if (fromToken.length > 0) {
+            return fromToken;
+        }
+        const roles = await this.prismaService.userRoles.findMany({
+            where: { userId: user.id },
+            select: { rol: { select: { rol: true } } },
+        });
+        return roles.map(r => r.rol.rol);
+    }
 
     private buildUserResponseInclude() {
         return {
@@ -50,8 +69,9 @@ export class UsersService {
     ) {
         const where: any = {};
 
-        const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
-        const isLiderMaestro = user.roles?.some(r => r.rol.rol === 'Líder Maestro');
+        const roleNames = await this.getUserRoleNames(user);
+        const isAdmin = roleNames.includes('Administrador');
+        const isLiderMaestro = roleNames.includes('Líder Maestro');
         if (isAdmin) {
             if (dojoId) {
                 where.dojoId = Number(dojoId);
@@ -179,7 +199,7 @@ export class UsersService {
                 return badResponse;
             }
 
-            const userRoleNames = user.roles?.map(r => r.rol.rol) ?? [];
+            const userRoleNames = await this.getUserRoleNames(user);
             if (findUser?.dojoId !== user.dojoId && !userRoleNames.some(r => roles.includes(r))) {
                 badResponse.message = 'No tienes permiso para ver este usuario';
                 return badResponse;
@@ -374,7 +394,7 @@ export class UsersService {
 
     async createUser(user: CreateUsersDTO, profileImg: string, currentUser: UserTokenDecode) {
         try {
-            const isAdmin = currentUser.roles?.some(r => r.rol.rol === 'Administrador');
+            const isAdmin = (await this.getUserRoleNames(currentUser)).includes('Administrador');
             const dojoId = isAdmin ? user.dojoId : currentUser.dojoId;
             const hashed = await bcrypt.hash(user.identification, 12);
             const userCreated = await this.prismaService.users.create({
@@ -395,7 +415,7 @@ export class UsersService {
                     deleted: false,
                     enrollmentDate: user.enrollmentDate,
                     roles: {
-                        create: user.rolesIds.map(rolId => ({ rolId })),
+                        create: { rolId: user.rolId },
                     },
                 },
                 include: this.buildUserResponseInclude(),

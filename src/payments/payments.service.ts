@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { PaymentDto, PaymentFilterDto, PaymentMethodDto } from './payments.dto';
 import { badResponse, baseResponse } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
+import { resolveTokenRoleNames } from '@/users/users.service';
 
 @Injectable()
 export class PaymentsService {
@@ -14,7 +15,7 @@ export class PaymentsService {
     async getMonthlyPayment(user: UserTokenDecode, dojoId: string) {
         const where: any = {};
 
-        const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
+        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
         if (!isAdmin) {
             where.dojoId = user.dojoId;
         } else {
@@ -74,7 +75,7 @@ export class PaymentsService {
     async getPaymentMethods(user: UserTokenDecode, dojoId: string) {
         const where: any = {};
 
-        const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
+        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
         if (!isAdmin) {
             where.dojoId = user.dojoId;
         } else {
@@ -168,7 +169,7 @@ export class PaymentsService {
             }
         }
 
-        const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
+        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
         if (!isAdmin) {
             where.paymentMethod = { dojoId: user.dojoId };
         } else {

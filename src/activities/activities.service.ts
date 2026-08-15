@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { ActivityDto, ActivityFilterDto, ActivityImagesDto, AppliedManyStudentsDto, AppliedStudentDto, AuthorizeAppliedDto, ExamDto, ExamStudentsDto, MarkActivityAttendanceDto } from './activities.dto';
 import { badResponse, baseResponse } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
+import { resolveTokenRoleNames } from '@/users/users.service';
 import { id } from 'date-fns/locale';
 
 @Injectable()
@@ -234,7 +235,7 @@ export class ActivitiesService {
                 return badResponse;
             }
 
-            if (!user.roles?.some(r => r.rol.rol === 'Administrador')) {
+            if (!resolveTokenRoleNames(user).includes('Administrador')) {
                 badResponse.message = 'No tienes permisos para eliminar esta actividad';
                 return badResponse;
             }
@@ -507,8 +508,9 @@ export class ActivitiesService {
                 deleted: false
             };
 
-            const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
-            const isLiderMaestro = user.roles?.some(r => r.rol.rol === 'Líder Maestro');
+            const roleNames = resolveTokenRoleNames(user);
+            const isAdmin = roleNames.includes('Administrador');
+            const isLiderMaestro = roleNames.includes('Líder Maestro');
             if (isAdmin) {
                 if (dojoId) where.dojoId = dojoId;
             } else if (isLiderMaestro) {
@@ -693,8 +695,9 @@ export class ActivitiesService {
             const defaultMinDate = new Date(now);
             defaultMinDate.setMonth(defaultMinDate.getMonth() - 8);
 
-            const isAdmin = currentUser.roles?.some(r => r.rol.rol === 'Administrador');
-            const isLiderMaestro = currentUser.roles?.some(r => r.rol.rol === 'Líder Maestro');
+            const roleNames = resolveTokenRoleNames(currentUser);
+            const isAdmin = roleNames.includes('Administrador');
+            const isLiderMaestro = roleNames.includes('Líder Maestro');
             const canUseExceptions = isAdmin || isLiderMaestro;
             let allowedDojoIds: number[] = [currentUser.dojoId];
             if (isAdmin) {
@@ -860,8 +863,9 @@ export class ActivitiesService {
 
     async getPendingAuthorizations(user: UserTokenDecode) {
         try {
-            const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
-            const isLiderMaestro = user.roles?.some(r => r.rol.rol === 'Líder Maestro');
+            const roleNames = resolveTokenRoleNames(user);
+            const isAdmin = roleNames.includes('Administrador');
+            const isLiderMaestro = roleNames.includes('Líder Maestro');
 
             if (!isAdmin && !isLiderMaestro) {
                 badResponse.message = 'No tienes permisos para ver postulaciones pendientes';
@@ -915,9 +919,8 @@ export class ActivitiesService {
 
     async authorizeAppliedStudents(data: AuthorizeAppliedDto, user: UserTokenDecode) {
         try {
-            const canAuthorize = user.roles?.some(r =>
-                r.rol.rol === 'Administrador' || r.rol.rol === 'Líder Maestro'
-            );
+            const roleNames = resolveTokenRoleNames(user);
+            const canAuthorize = roleNames.includes('Administrador') || roleNames.includes('Líder Maestro');
             if (!canAuthorize) {
                 badResponse.message = 'No tienes permisos para autorizar postulaciones';
                 return badResponse;
@@ -940,9 +943,8 @@ export class ActivitiesService {
 
     async rejectAppliedStudents(data: AuthorizeAppliedDto, user: UserTokenDecode) {
         try {
-            const canReject = user.roles?.some(r =>
-                r.rol.rol === 'Administrador' || r.rol.rol === 'Líder Maestro'
-            );
+            const roleNames = resolveTokenRoleNames(user);
+            const canReject = roleNames.includes('Administrador') || roleNames.includes('Líder Maestro');
             if (!canReject) {
                 badResponse.message = 'No tienes permisos para rechazar postulaciones';
                 return badResponse;

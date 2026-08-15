@@ -24,7 +24,6 @@ async function bootstrap() {
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalPipes(new ValidationPipe({
     whitelist: true,
-    forbidNonWhitelisted: true,
     transform: true,
     exceptionFactory: (errors) => {
       const message = collectValidationMessages(errors).join('; ');

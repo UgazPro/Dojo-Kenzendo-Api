@@ -29,10 +29,8 @@ export class CreateUsersDTO extends UpdateUserDTO {
         if (typeof value === 'string') return JSON.parse(value);
         return value;
     })
-    @IsArray()
-    @IsNumber({}, { each: true })
-    @Type(() => Number)
-    rolesIds!: number[];
+    @IsNumber()
+    rolId!: number;
     @Transform(({ value }) => new Date(value))
     @IsDate()
     enrollmentDate!: Date;

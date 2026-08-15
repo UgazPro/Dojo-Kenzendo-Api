@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { AssignInstructorDto, AttendanceFilter, DojoDto, DojoImagesDto, MarkAttendanceDto, ScheduleDojoDTO, ScheduleDTO } from './dojo.dto';
 import { badResponse, baseResponse } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
+import { resolveTokenRoleNames } from '@/users/users.service';
 import { Prisma } from '@/generated/prisma/client';
 
 @Injectable()
@@ -96,9 +97,8 @@ export class DojosService {
     }
 
     private isLiderMaestroOrAdmin(user: UserTokenDecode): boolean {
-        return user.roles?.some(r =>
-            r.rol.rol === 'Administrador' || r.rol.rol === 'Líder Maestro'
-        ) ?? false;
+        const roleNames = resolveTokenRoleNames(user);
+        return roleNames.includes('Administrador') || roleNames.includes('Líder Maestro');
     }
 
     async getDojos(dojoId?: string) {
@@ -348,7 +348,7 @@ export class DojosService {
     async getMartialArts(user: UserTokenDecode) {
         const where: any = {};
 
-        if (!user.roles?.some(r => r.rol.rol === 'Administrador')) {
+        if (!resolveTokenRoleNames(user).includes('Administrador')) {
             where.dojoMartialArts = {
                 some: {
                     dojoId: user.dojoId
@@ -845,7 +845,7 @@ export class DojosService {
         const today = new Date();
         today.setHours(0, 0, 0, 0); // Normalizamos a inicio del día para evitar duplicados diarios
 
-        const isAdmin = user.roles?.some(r => r.rol.rol === 'Administrador');
+        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
         const dojoId = isAdmin ? data.dojoId : user.dojoId;
 
         // Creamos los registros en una transacción de base de datos
