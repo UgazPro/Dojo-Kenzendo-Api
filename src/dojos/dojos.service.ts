@@ -409,7 +409,6 @@ export class DojosService {
                     slogan: dojoData.slogan,
                     translate: dojoData.translate,
                     socialMedia: this.toSocialMediaJson(dojoData.socialMedia),
-                    parentDojoId: dojoData.parentDojoId ?? null,
                 }
             });
             await this.prismaService.dojoImages.create({
@@ -457,7 +456,6 @@ export class DojosService {
                     slogan: dojoData.slogan,
                     translate: dojoData.translate,
                     socialMedia: this.toSocialMediaJson(dojoData.socialMedia),
-                    parentDojoId: dojoData.parentDojoId ?? null,
                 }
             });
             if (banner) {

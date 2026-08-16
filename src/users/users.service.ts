@@ -168,7 +168,12 @@ export class UsersService {
                         }
                     }
                 }
-            });
+            }).then(user => {
+                return {
+                    ...user,
+                    roles: user?.roles.map(role => ({ rol: role.rol.rol, id: role.rol.id })) || [],
+                }
+            })
 
             if (!userFound) {
                 badResponse.message = 'Usuario no existe';

@@ -60,7 +60,9 @@ export class DojoDto {
     @ValidateNested({ each: true })
     @Type(() => SocialMediaDto)
     socialMedia?: SocialMediaDto[];
+}
 
+export class LinkDojoParentDto {
     @IsOptional()
     @Type(() => Number)
     @IsNumber()
