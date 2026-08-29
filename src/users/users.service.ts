@@ -434,7 +434,8 @@ export class UsersService {
         try {
             const isAdmin = (await this.getUserRoleNames(currentUser)).includes('Administrador');
             const dojoId = isAdmin ? user.dojoId : currentUser.dojoId;
-            const hashed = await bcrypt.hash(user.identification, 12);
+            const identificationNumber = user.identification.replace(/\D/g, '');
+            const hashed = await bcrypt.hash(identificationNumber, 12);
             const userCreated = await this.prismaService.users.create({
                 data: {
                     identification: user.identification,
