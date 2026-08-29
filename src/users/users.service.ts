@@ -36,7 +36,7 @@ export class UsersService {
             roles: {
                 include: {
                     rol: true
-                }
+                },
             },
             dojo: {
                 select: {
@@ -46,6 +46,7 @@ export class UsersService {
             },
             userRanks: {
                 select: {
+                    currentRankId: true,
                     martialArt: true,
                     rank: {
                         select: {
@@ -61,6 +62,21 @@ export class UsersService {
         };
     }
 
+    private readonly roleHierarchy = [
+        'Administrador',
+        'Líder Maestro',
+        'Comisión de Grado',
+        'Líder Instructor',
+        'Instructor',
+        'Estudiante',
+        'Representante',
+    ];
+
+    private getVisibleRoles(highestRole: string): string[] {
+        const index = this.roleHierarchy.indexOf(highestRole);
+        return this.roleHierarchy.slice(index);
+    }
+
     async getUsers(
         user: UserTokenDecode,
         dojoId?: string,
@@ -71,20 +87,33 @@ export class UsersService {
 
         const roleNames = await this.getUserRoleNames(user);
         const isAdmin = roleNames.includes('Administrador');
-        const isLiderMaestro = roleNames.includes('Líder Maestro');
         if (isAdmin) {
             if (dojoId) {
                 where.dojoId = Number(dojoId);
             }
-        } else if (isLiderMaestro) {
-            const childDojos = await this.prismaService.dojos.findMany({
-                where: { parentDojoId: user.dojoId },
-                select: { id: true }
-            });
-            where.dojoId = { in: [user.dojoId, ...childDojos.map(d => d.id)] };
         } else {
-            where.dojoId = user.dojoId;
+            const highestRole: string = this.roleHierarchy.find(r => roleNames.includes(r)) as string;
+            const visibleRoles = this.getVisibleRoles(highestRole);
+            where.roles = { some: { rol: { rol: { in: visibleRoles } } } };
+
+            const isLiderMaestroOrGrado = highestRole === 'Líder Maestro' || highestRole === 'Comisión de Grado';
+            if (isLiderMaestroOrGrado) {
+                const childDojos = await this.prismaService.dojos.findMany({
+                    where: { parentDojoId: user.dojoId },
+                    select: { id: true }
+                });
+                where.dojoId = { in: [user.dojoId, ...childDojos.map(d => d.id)] };
+            } else {
+                where.dojoId = user.dojoId;
+            }
         }
+
+        where.NOT = [
+            {
+                roles: { some: { rol: { rol: 'Administrador' } } },
+                NOT: { roles: { some: { NOT: { rol: { rol: 'Administrador' } } } } },
+            },
+        ];
 
         if (userId) {
             where.id = Number(userId);
@@ -108,8 +137,12 @@ export class UsersService {
                 let { password, ...userWithoutPassword } = us;
                 return {
                     ...userWithoutPassword,
-                    roles: us?.roles.map(role => ({ rol: role.rol.rol, id: role.rol.id })) || [],
+                    roles: us?.roles.sort((a,b) => a.rolId - b.rolId).map(role => ({ rol: role.rol.rol, id: role.rol.id })) || [],
                 }
+            }).sort((a, b) => {
+                const rankA = Math.max(...(a.userRanks?.filter(r => r.martialArt.id == 1).map(r => r.currentRankId) ?? [0]));
+                const rankB = Math.max(...(b.userRanks?.filter(r => r.martialArt.id == 1).map(r => r.currentRankId) ?? [0]));
+                return rankB - rankA;
             }));
             return users;
         } catch (error) {
