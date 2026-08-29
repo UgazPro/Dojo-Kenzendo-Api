@@ -35,6 +35,6 @@ async function bootstrap() {
   // app.useStaticAssets(join(__dirname, '..', 'uploads'), { prefix: '/uploads/' });
   app.use('/api/uploads', express.static(join(process.cwd(), 'uploads')));
   app.setGlobalPrefix('/api');
-  await app.listen(3000);
+  await app.listen(process.env.PORT ?? 3000);
 }
 bootstrap();
