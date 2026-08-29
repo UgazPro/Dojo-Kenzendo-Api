@@ -37,6 +37,7 @@ export class MainLoadService {
                 data: [
                     { rol: 'Administrador', },
                     { rol: 'Líder Maestro', },
+                    { rol: 'Comisión de Grado', },
                     { rol: 'Líder Instructor', },
                     { rol: 'Instructor', },
                     { rol: 'Estudiante', },
