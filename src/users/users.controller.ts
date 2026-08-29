@@ -65,7 +65,7 @@ export class UsersController {
         @UploadedFile() file?: Express.Multer.File,
     ) {
         const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
-        return await this.userService.updateUser(payload.userData, user.id, profileImg);
+        return await this.userService.updateUser(payload.userData, user.id, profileImg, user);
     }
 
     // @Roles('Administrador', 'Líder Instructor', 'Instructor')
@@ -164,10 +164,11 @@ export class UsersController {
     async updateUser(
         @Req() req: any,
         @Param('id', ParseIntPipe) id: number,
+        @CurrentUser() currentUser,
         @Body() user: UpdateUserPayloadDTO,
         @UploadedFile() file?: Express.Multer.File) {
         const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
-        return await this.userService.updateUser(user.userData, id, profileImg);
+        return await this.userService.updateUser(user.userData, id, profileImg, currentUser);
     }
 
     @Delete('/:id')

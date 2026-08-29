@@ -453,7 +453,7 @@ export class UsersService {
                     deleted: false,
                     enrollmentDate: user.enrollmentDate,
                     roles: {
-                        create: { rolId: user.rolId },
+                        create: user.rolIds.map(rolId => ({ rolId })),
                     },
                 },
                 include: this.buildUserResponseInclude(),
@@ -514,34 +514,53 @@ export class UsersService {
         }
     }
 
-    async updateUser(user: UpdateUserDTO, id: number, profileImg: string) {
+    async updateUser(user: UpdateUserDTO, id: number, profileImg: string, currentUser: UserTokenDecode) {
         try {
-            const userUpdated = await this.prismaService.users.update({
-                data: {
-                    identification: user.identification,
-                    name: user.name,
-                    lastName: user.lastName,
-                    email: user.email,
-                    sex: user.sex,
-                    username: user.username,
-                    address: user.address,
-                    phone: user.phone,
-                    birthday: user.birthday,
-                    profileImg: profileImg,
-                },
-                where: {
-                    id: id,
-                }
-                ,
-                include: this.buildUserResponseInclude(),
-            });
+            const userUpdated = await this.prismaService.$transaction(async (tx) => {
+                const updated = await tx.users.update({
+                    data: {
+                        identification: user.identification,
+                        name: user.name,
+                        lastName: user.lastName,
+                        email: user.email,
+                        sex: user.sex,
+                        username: user.username,
+                        address: user.address,
+                        phone: user.phone,
+                        birthday: user.birthday,
+                        profileImg: profileImg,
+                    },
+                    where: {
+                        id: id,
+                    },
+                    include: this.buildUserResponseInclude(),
+                });
 
-            // await this.prismaService.userRanks.updateMany({
-            //     where: { userId: id },
-            //     data: {
-            //         currentRankId: user.martialArtRank[0].rankId,
-            //     }
-            // })
+                const canManageRoles = id !== currentUser.id;
+
+                if (canManageRoles) {
+                    if (user.rolIds?.length) {
+                        await tx.userRoles.createMany({
+                            data: user.rolIds.map(rolId => ({ userId: id, rolId })),
+                            skipDuplicates: true,
+                        });
+                    }
+
+                    if (user.martialArtRank?.length) {
+                        for (const { martialArtId, rankId } of user.martialArtRank) {
+                            await tx.userRanks.upsert({
+                                where: {
+                                    userId_martialArtId: { userId: id, martialArtId },
+                                },
+                                update: { currentRankId: rankId },
+                                create: { userId: id, martialArtId, currentRankId: rankId },
+                            });
+                        }
+                    }
+                }
+
+                return updated;
+            });
 
             baseResponse.data = userUpdated;
             baseResponse.message = 'Usuario actualizado correctamente';

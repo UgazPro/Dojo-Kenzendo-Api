@@ -1,5 +1,10 @@
 import { plainToInstance, Transform, Type } from "class-transformer";
-import { IsArray, IsDate, IsNumber, IsString, ValidateNested } from "class-validator";
+import { ArrayMinSize, IsArray, IsDate, IsNumber, IsOptional, IsString, ValidateNested } from "class-validator";
+
+const toArray = ({ value }: { value: unknown }) => {
+    if (typeof value === 'string') return JSON.parse(value);
+    return value;
+};
 
 export class UpdateUserDTO {
     @IsString()
@@ -21,31 +26,35 @@ export class UpdateUserDTO {
     @Transform(({ value }) => new Date(value))
     @IsDate()
     birthday!: Date;
+    @IsOptional()
+    @Transform(toArray)
+    @IsArray({ message: 'Debe ser un arreglo' })
+    @IsNumber({}, { each: true })
+    rolIds?: number[];
+    @IsOptional()
+    @Transform(toArray)
+    @IsArray({ message: 'Debe ser un arreglo' })
+    @ValidateNested({ each: true })
+    @Type(() => MartialArtRank)
+    martialArtRank?: MartialArtRank[];
 }
 export class CreateUsersDTO extends UpdateUserDTO {
     @IsNumber()
     dojoId!: number;
-    @Transform(({ value }) => {
-        if (typeof value === 'string') return JSON.parse(value);
-        return value;
-    })
-    @IsNumber()
-    rolId!: number;
+    @Transform(toArray)
+    @IsArray({ message: 'Debe ser un arreglo' })
+    @ArrayMinSize(1, { message: 'Debe asignar al menos un rol' })
+    @IsNumber({}, { each: true })
+    rolIds: number[] = [];
     @Transform(({ value }) => new Date(value))
     @IsDate()
     enrollmentDate!: Date;
-
-    @Transform(({ value }) => {
-        if (typeof value !== 'string') {
-            return value;
-        }
-
-        return JSON.parse(value);
-    })
+    @Transform(toArray)
     @IsArray({ message: 'Debe ser un arreglo' })
+    @ArrayMinSize(1, { message: 'Debe asignar al menos un rango' })
     @ValidateNested({ each: true })
     @Type(() => MartialArtRank)
-    martialArtRank!: MartialArtRank[];
+    martialArtRank: MartialArtRank[] = [];
 }
 
 export class MartialArtRank {
