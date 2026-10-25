@@ -1,5 +1,16 @@
-import { plainToInstance, Transform, Type } from "class-transformer";
-import { ArrayMinSize, IsArray, IsDate, IsNumber, IsOptional, IsString, ValidateNested } from "class-validator";
+import { plainToInstance, Transform, Type } from 'class-transformer';
+import {
+    ArrayMinSize,
+    IsArray,
+    IsDate,
+    IsNumber,
+    IsOptional,
+    IsString,
+    IsStrongPassword,
+    MinLength,
+    ValidateNested,
+} from 'class-validator';
+import { TokenRole } from '@/common/auth/roles';
 
 const toArray = ({ value }: { value: unknown }) => {
     if (typeof value === 'string') return JSON.parse(value);
@@ -37,6 +48,10 @@ export class UpdateUserDTO {
     @ValidateNested({ each: true })
     @Type(() => MartialArtRank)
     martialArtRank?: MartialArtRank[];
+    @IsOptional()
+    @IsString()
+    @MinLength(8, { message: 'La contraseña debe tener al menos 8 caracteres' })
+    password?: string;
 }
 export class CreateUsersDTO extends UpdateUserDTO {
     @IsNumber()
@@ -69,16 +84,26 @@ export class MartialArtRank {
 export class UserPassword {
     @IsString()
     oldPassword!: string;
-    @IsString()
+    @IsStrongPassword(
+        {
+            minLength: 8,
+            minLowercase: 1,
+            minUppercase: 1,
+            minNumbers: 1,
+            minSymbols: 0,
+        },
+        {
+            message:
+                'La contraseña debe tener al menos 8 caracteres, una mayúscula, una minúscula y un número',
+        },
+    )
     password!: string;
 }
 
-
 export class CreateUserPayloadDTO {
     @Transform(({ value }) => {
-        const parsedValue = typeof value === 'string'
-            ? JSON.parse(value)
-            : value;
+        const parsedValue =
+            typeof value === 'string' ? JSON.parse(value) : value;
 
         return plainToInstance(CreateUsersDTO, parsedValue);
     })
@@ -89,9 +114,8 @@ export class CreateUserPayloadDTO {
 
 export class UpdateUserPayloadDTO {
     @Transform(({ value }) => {
-        const parsedValue = typeof value === 'string'
-            ? JSON.parse(value)
-            : value;
+        const parsedValue =
+            typeof value === 'string' ? JSON.parse(value) : value;
 
         return plainToInstance(UpdateUserDTO, parsedValue);
     })
@@ -100,15 +124,9 @@ export class UpdateUserPayloadDTO {
     userData!: UpdateUserDTO;
 }
 
-
-export interface UserRoleInToken {
-    userId: number;
-    rolId: number;
-    rol: Rol;
-}
-
 export interface UserTokenDecode {
     id: number;
+    sub?: number;
     identification: string;
     name: string;
     lastName: string;
@@ -122,9 +140,11 @@ export interface UserTokenDecode {
     profileImg: string;
     active: boolean;
     deleted: boolean;
+    tokenVersion?: number;
+    mustChangePassword?: boolean;
     createdAt: Date;
     enrollmentDate: Date;
-    roles: UserRoleInToken[];
+    roles: TokenRole[];
     dojo: Dojo;
     iat: number;
     exp: number;
@@ -141,9 +161,4 @@ export interface Dojo {
     longitude: number;
     code: string;
     createdAt: Date;
-}
-
-export interface Rol {
-    id: number;
-    rol: string;
 }

@@ -4,14 +4,23 @@ export class DtoBaseResponse {
     data!: any;
 }
 
-export const baseResponse: DtoBaseResponse = {
-    message: '',
-    success: true,
-    data: null
+export interface ApiResponse<T = unknown> {
+    success: boolean;
+    message: string;
+    data: T;
 }
 
-export const badResponse: DtoBaseResponse = {
-    message: 'Ha ocurrido un error: ',
+export const ok = <T>(data: T, message = ''): ApiResponse<T> => ({
+    success: true,
+    message,
+    data,
+});
+
+export const fail = <T>(
+    message: string,
+    data: T = null as T,
+): ApiResponse<T> => ({
     success: false,
-    data: null
-}
+    message,
+    data,
+});

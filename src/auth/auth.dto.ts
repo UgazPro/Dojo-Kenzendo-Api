@@ -1,6 +1,6 @@
-import { IsDate, IsNumber, IsString } from "class-validator";
-import { DtoBaseResponse } from "../utilities/base.dto";
-import { Transform } from "class-transformer";
+import { IsDate, IsNumber, IsString } from 'class-validator';
+import { DtoBaseResponse } from '../utilities/base.dto';
+import { Transform } from 'class-transformer';
 
 export class LoginDTO {
     @IsString()
@@ -25,6 +25,7 @@ export class GoogleAuthDTO {
     birthday!: Date;
     @IsNumber()
     dojoId!: number;
-    @IsString()
+    @IsDate()
+    @Transform(({ value }) => new Date(value))
     enrollmentDate!: Date;
 }

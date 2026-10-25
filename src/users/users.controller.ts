@@ -1,179 +1,153 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
-import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { UsersService } from './users.service';
-import { CreateUserPayloadDTO, UpdateUserPayloadDTO, UserPassword } from './users.dto';
-import { Roles } from '@/guards/roles/roles.decorator';
+import {
+    Body,
+    Controller,
+    Delete,
+    Get,
+    Param,
+    ParseIntPipe,
+    Post,
+    Put,
+    Query,
+    UploadedFile,
+    UseInterceptors,
+} from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { join } from 'path';
-import * as fs from 'fs';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { createImageUploadOptions } from '../common/upload/image-upload';
+import { Roles } from '@/guards/roles/roles.decorator';
+import { UsersService } from './users.service';
+import {
+    CreateUserPayloadDTO,
+    UpdateUserPayloadDTO,
+    UserPassword,
+    UserTokenDecode,
+} from './users.dto';
+
+const MANAGE_USERS_ROLES = [
+    'Administrador',
+    'Líder Maestro',
+    'Líder Instructor',
+    'Instructor',
+] as const;
 
 @Controller('users')
 export class UsersController {
-
-    constructor(private userService: UsersService) { }
+    constructor(private userService: UsersService) {}
 
     @Get()
     async getUsers(
-        @CurrentUser() user,
-        @Query('dojoId') dojoId: string,
-        @Query('userId') userId: string,
-        @Query('deleted') deleted: string,
+        @CurrentUser() user: UserTokenDecode,
+        @Query('dojoId') dojoId?: string,
+        @Query('userId') userId?: string,
+        @Query('deleted') deleted?: string,
     ) {
-        return await this.userService.getUsers(user, dojoId, userId, deleted === 'true');
+        return await this.userService.getUsers(
+            user,
+            dojoId,
+            userId,
+            deleted === 'true',
+        );
     }
 
-    //Profile
     @Get('/info')
-    async getProfileInfo(@CurrentUser() user) {
+    async getProfileInfo(@CurrentUser() user: UserTokenDecode) {
         return await this.userService.getProfileInfo(user);
     }
 
     @Put('/info')
-    @UseInterceptors(FileInterceptor('profileImg', {
-        storage: diskStorage({
-            destination: (req, file, cb) => {
-                const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-                if (!fs.existsSync(uploadPath)) {
-                    fs.mkdirSync(uploadPath, { recursive: true });
-                }
-                cb(null, uploadPath);
-            },
-            filename: (req, file, cb) => {
-                const original = file.originalname;
-                const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-                cb(null, safeName);
-            }
-        }),
-        limits: { files: 1 },
-        fileFilter: (req, file, cb) => {
-            const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-            const original = file.originalname;
-            const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-            const fullPath = join(uploadPath, safeName);
-            if (fs.existsSync(fullPath)) {
-                req.existingFile = `/uploads/users/${safeName}`;
-                return cb(null, false);
-            }
-            cb(null, true);
-        }
-    }))
+    @UseInterceptors(
+        FileInterceptor('profileImg', createImageUploadOptions('users', 1)),
+    )
     async updateProfileInfo(
-        @Req() req: any,
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @Body() payload: UpdateUserPayloadDTO,
         @UploadedFile() file?: Express.Multer.File,
     ) {
-        const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
-        return await this.userService.updateUser(payload.userData, user.id, profileImg, user);
+        const profileImg = file ? `/uploads/users/${file.filename}` : '';
+
+        return await this.userService.updateUser(
+            payload.userData,
+            user.id,
+            profileImg,
+            user,
+        );
     }
 
-    // @Roles('Administrador', 'Líder Instructor', 'Instructor')
     @Get('/detail/:id')
-    async getAllInfoByUser(@Param('id', ParseIntPipe) id: number, @CurrentUser() user) {
+    async getAllInfoByUser(
+        @Param('id', ParseIntPipe) id: number,
+        @CurrentUser() user: UserTokenDecode,
+    ) {
         return await this.userService.getAllInfoByUser(id, user);
     }
 
     @Get('/roles')
-    async getRoles(@CurrentUser() user) {
-        return await this.userService.getRoles(user);
+    async getRoles() {
+        return await this.userService.getRoles();
     }
 
     @Get('/form')
-    async getUserFormOptions(@CurrentUser() user) {
-        return await this.userService.getUserFormOptions(user);
+    async getUserFormOptions() {
+        return await this.userService.getUserFormOptions();
     }
 
+    @Roles(...MANAGE_USERS_ROLES)
     @Post()
-    @UseInterceptors(FileInterceptor('profileImg', {
-        storage: diskStorage({
-            destination: (req, file, cb) => {
-                const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-                if (!fs.existsSync(uploadPath)) {
-                    fs.mkdirSync(uploadPath, { recursive: true });
-                }
-                cb(null, uploadPath);
-            },
-            filename: (req, file, cb) => {
-                const original = file.originalname;
-                const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-                cb(null, safeName);
-            }
-        }),
-        limits: { files: 1 },
-        fileFilter: (req, file, cb) => {
-            const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-            const original = file.originalname;
-            const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-            const fullPath = join(uploadPath, safeName);
-            if (fs.existsSync(fullPath)) {
-                req.existingFile = `/uploads/users/${safeName}`;
-                return cb(null, false);
-            }
-            cb(null, true);
-        }
-    }))
+    @UseInterceptors(
+        FileInterceptor('profileImg', createImageUploadOptions('users', 1)),
+    )
     async createUser(
-        @Req() req: any,
         @Body() payload: CreateUserPayloadDTO,
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @UploadedFile() file?: Express.Multer.File,
     ) {
-        const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
+        const profileImg = file ? `/uploads/users/${file.filename}` : '';
 
-        return await this.userService.createUser(payload.userData, profileImg, user);
+        return await this.userService.createUser(
+            payload.userData,
+            profileImg,
+            user,
+        );
     }
 
     @Put('/change-password')
     async changePassword(
-        @CurrentUser() user,
-        @Body() password: UserPassword
+        @CurrentUser() user: UserTokenDecode,
+        @Body() password: UserPassword,
     ) {
-        return await this.userService.updateUserPassword(user, password.oldPassword, password.password);
+        return await this.userService.updateUserPassword(
+            user,
+            password.oldPassword,
+            password.password,
+        );
     }
 
     @Put('/:id')
-    @UseInterceptors(FileInterceptor('profileImg', {
-        storage: diskStorage({
-            destination: (req, file, cb) => {
-                const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-                if (!fs.existsSync(uploadPath)) {
-                    fs.mkdirSync(uploadPath, { recursive: true });
-                }
-                cb(null, uploadPath);
-            },
-            filename: (req, file, cb) => {
-                const original = file.originalname;
-                const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-                cb(null, safeName);
-            }
-        }),
-        limits: { files: 1 },
-        fileFilter: (req, file, cb) => {
-            const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'users');
-            const original = file.originalname;
-            const safeName = original.replace(/[^a-zA-Z0-9.\-_]/g, '_');
-            const fullPath = join(uploadPath, safeName);
-            if (fs.existsSync(fullPath)) {
-                req.existingFile = `/uploads/users/${safeName}`;
-                return cb(null, false);
-            }
-            cb(null, true);
-        }
-    }))
+    @UseInterceptors(
+        FileInterceptor('profileImg', createImageUploadOptions('users', 1)),
+    )
     async updateUser(
-        @Req() req: any,
         @Param('id', ParseIntPipe) id: number,
-        @CurrentUser() currentUser,
+        @CurrentUser() currentUser: UserTokenDecode,
         @Body() user: UpdateUserPayloadDTO,
-        @UploadedFile() file?: Express.Multer.File) {
-        const profileImg = file ? `/uploads/users/${file.filename}` : (req.existingFile || '');
-        return await this.userService.updateUser(user.userData, id, profileImg, currentUser);
+        @UploadedFile() file?: Express.Multer.File,
+    ) {
+        const profileImg = file ? `/uploads/users/${file.filename}` : '';
+
+        return await this.userService.updateUser(
+            user.userData,
+            id,
+            profileImg,
+            currentUser,
+        );
     }
 
+    @Roles(...MANAGE_USERS_ROLES)
     @Delete('/:id')
-    async deleteUser(@Param('id', ParseIntPipe) id: number) {
-        return await this.userService.deleteUser(id);
+    async deleteUser(
+        @Param('id', ParseIntPipe) id: number,
+        @CurrentUser() currentUser: UserTokenDecode,
+    ) {
+        return await this.userService.deleteUser(id, currentUser);
     }
-
 }
