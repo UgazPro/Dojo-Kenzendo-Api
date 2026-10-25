@@ -14,7 +14,9 @@ for (const envFile of ['.env', '.env.local']) {
 const connectionString = process.env.DATABASE_URL;
 
 if (!connectionString) {
-  throw new Error('DATABASE_URL no está definida. Configúrala antes de ejecutar el seed.');
+  throw new Error(
+    'DATABASE_URL no está definida. Configúrala antes de ejecutar el seed.',
+  );
 }
 
 const prisma = new PrismaClient({
