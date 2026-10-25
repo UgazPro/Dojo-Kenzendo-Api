@@ -52,6 +52,9 @@ model DojoImages {
   description String @default("")
   url         String
   dojo        Dojos  @relation(fields: [dojoId], references: [id])
+
+  @@unique([dojoId, type, url])
+  @@index([dojoId, type])
 }
 
 model DojoMartialArts {
@@ -62,6 +65,7 @@ model DojoMartialArts {
   martialArt   MartialArts @relation(fields: [martialArtId], references: [id])
 
   @@unique([dojoId, martialArtId]) // Evita duplicados
+  @@index([martialArtId])
 }
 
 model DojoAttendance {
@@ -89,6 +93,7 @@ model DojoAttendance {
   // 3. Optimiza: Reportes globales de TODO el dojo por rango de fechas
   // Al poner la fecha primero, este índice reemplaza al que borramos.
   @@index([dojoId, attendanceDate])
+  @@index([markedBy])
 }
 
 model Schedules {
@@ -103,13 +108,16 @@ model Schedules {
   dojo            Dojos            @relation(fields: [dojoId], references: [id])
   martialArts     MartialArts      @relation(fields: [martialArtId], references: [id])
   dojoAttendances DojoAttendance[]
+
+  @@index([dojoId, day])
+  @@index([martialArtId])
 }
 
 //--------------------//------General-------//--------------------//
 
 model MartialArts {
   id              Int               @id @default(autoincrement())
-  martialArt      String
+  martialArt      String            @unique
   icon            String
   AppliedStudents AppliedStudents[]
   Exams           Exams[]
@@ -131,18 +139,20 @@ model Ranks {
   previousExams   Exams[]           @relation("ExamPreviousRank")
   martialArt      MartialArts       @relation(fields: [martialArtId], references: [id])
   userRanks       UserRanks[]
+
+  @@unique([martialArtId, code])
 }
 
 //--------------------//------Users/Students--------//--------------------//
 
 model Users {
   id                 Int                  @id @default(autoincrement())
-  identification     String
+  identification     String               @unique
   name               String
   lastName           String
   password           String
-  email              String
-  username           String
+  email              String               @unique
+  username           String               @unique
   address            String
   phone              String
   sex                String               @default("Masculino")
@@ -151,6 +161,8 @@ model Users {
   profileImg         String
   active             Boolean
   deleted            Boolean
+  tokenVersion       Int                  @default(0)
+  mustChangePassword Boolean              @default(true)
   createdAt          DateTime             @default(now())
   enrollmentDate     DateTime
   activityAttendance ActivityAttendance[]
@@ -165,6 +177,10 @@ model Users {
   dojoAttendances    DojoAttendance[]
   directives         Directive[]
   roles              UserRoles[]
+
+  @@index([dojoId])
+  @@index([dojoId, deleted, active])
+  @@index([deleted, active])
 }
 
 model UserRanks {
@@ -179,6 +195,8 @@ model UserRanks {
   rank           Ranks       @relation(fields: [currentRankId], references: [id])
 
   @@unique([userId, martialArtId]) // Un usuario solo tiene un registro por arte marcial
+  @@index([martialArtId])
+  @@index([currentRankId])
 }
 
 model Representatives {
@@ -187,11 +205,14 @@ model Representatives {
   studentId        Int
   representative   Users @relation("Representative", fields: [representativeId], references: [id])
   student          Users @relation("Students", fields: [studentId], references: [id])
+
+  @@unique([representativeId, studentId])
+  @@index([studentId])
 }
 
 model Roles {
   id    Int     @id @default(autoincrement())
-  rol   String
+  rol   String  @unique
   users UserRoles[]
 }
 
@@ -209,6 +230,8 @@ model Directive {
   title  String
   userId Int
   user   Users  @relation(fields: [userId], references: [id])
+
+  @@index([userId])
 }
 
 //--------------------//-------Activities-------//--------------------//
@@ -234,6 +257,9 @@ model Activities {
   AppliedStudents    AppliedStudents[]
   Exams              Exams[]
   activitiesImages   ActivitiesImages[]
+
+  @@index([deleted, date])
+  @@index([date])
 }
 
 enum TypeActivity {
@@ -250,6 +276,9 @@ model ActivitiesImages {
   activityId Int
   url        String
   activity   Activities @relation(fields: [activityId], references: [id])
+
+  @@unique([activityId, url])
+  @@index([activityId])
 }
 
 model ActivityDojos {
@@ -263,6 +292,7 @@ model ActivityDojos {
 
   // Evita que un dojo se asigne dos veces a la misma actividad
   @@unique([activityId, dojoId])
+  @@index([dojoId])
 }
 
 model ActivityAttendance {
@@ -271,6 +301,9 @@ model ActivityAttendance {
   userId     Int
   activity   Activities @relation(fields: [activityId], references: [id])
   user       Users      @relation(fields: [userId], references: [id])
+
+  @@unique([activityId, userId])
+  @@index([userId])
 }
 
 model Exams {
@@ -288,6 +321,11 @@ model Exams {
   previousRank   Ranks       @relation("ExamPreviousRank", fields: [previousRankId], references: [id])
   user           Users       @relation(fields: [userId], references: [id])
   createdAt      DateTime    @default(now())
+
+  @@index([userId, martialArtId, createdAt(sort: Desc)])
+  @@index([activityId])
+  @@index([ranksId])
+  @@index([previousRankId])
 }
 
 enum ExamStatus {
@@ -313,6 +351,12 @@ model AppliedStudents {
   ranks           Ranks       @relation(fields: [ranksId], references: [id])
   user            Users       @relation(fields: [userId], references: [id])
   createdAt       DateTime    @default(now())
+
+  @@unique([activityId, userId, martialArtId])
+  @@index([activityId])
+  @@index([userId, martialArtId])
+  @@index([authorized])
+  @@index([createdAt(sort: Desc)])
 }
 
 //--------------------//------Payments-------//--------------------//
@@ -324,6 +368,8 @@ model MonthlyPayments {
   description String   @default("")
   createdDate DateTime @default(now())
   dojo        Dojos    @relation(fields: [dojoId], references: [id])
+
+  @@index([dojoId, createdDate])
 }
 
 model PaymentMethods {
@@ -337,6 +383,8 @@ model PaymentMethods {
   dojoId         Int
   dojo           Dojos      @relation(fields: [dojoId], references: [id])
   Payments       Payments[]
+
+  @@index([dojoId])
 }
 
 model Payments {
@@ -347,4 +395,8 @@ model Payments {
   payment_date    DateTime
   paymentMethod   PaymentMethods @relation(fields: [paymentMethodId], references: [id])
   user            Users          @relation(fields: [userId], references: [id])
+
+  @@index([userId, payment_date(sort: Desc)])
+  @@index([paymentMethodId, payment_date(sort: Desc)])
+  @@index([payment_date(sort: Desc)])
 }
