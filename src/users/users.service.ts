@@ -1,48 +1,79 @@
-import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
-import { badResponse, baseResponse } from '../utilities/base.dto';
-import { CreateUsersDTO, UpdateUserDTO, UserTokenDecode } from './users.dto';
+import {
+    ConflictException,
+    ForbiddenException,
+    Injectable,
+    NotFoundException,
+    UnauthorizedException,
+} from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
+import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '@/generated/prisma/client';
+import { CreateUsersDTO, UpdateUserDTO, UserTokenDecode } from './users.dto';
+import {
+    hasAnyRole,
+    resolveTokenRoleNames,
+    ROLE_HIERARCHY,
+} from '@/common/auth/roles';
+import { ok } from '../utilities/base.dto';
 
-export function resolveTokenRoleNames(user: UserTokenDecode | undefined | null): string[] {
-    const roles = user?.roles ?? [];
-    return roles
-        .map(r => typeof r.rol === 'string' ? r.rol : r.rol?.rol)
-        .filter((r): r is string => !!r);
-}
+const MANAGE_USERS_ROLES = [
+    'Administrador',
+    'Líder Maestro',
+    'Líder Instructor',
+    'Instructor',
+] as const;
+
+const MANAGE_ROLES_ROLES = ['Administrador', 'Líder Maestro'] as const;
 
 @Injectable()
-
 export class UsersService {
-
-    constructor(
-        private prismaService: PrismaService
-    ) { }
+    constructor(private prismaService: PrismaService) {}
 
     private async getUserRoleNames(user: UserTokenDecode): Promise<string[]> {
         const fromToken = resolveTokenRoleNames(user);
         if (fromToken.length > 0) {
             return fromToken;
         }
+
         const roles = await this.prismaService.userRoles.findMany({
             where: { userId: user.id },
             select: { rol: { select: { rol: true } } },
         });
-        return roles.map(r => r.rol.rol);
+
+        return roles.map((role) => role.rol.rol);
     }
 
-    private buildUserResponseInclude() {
+    private buildUserResponseSelect() {
         return {
+            id: true,
+            identification: true,
+            name: true,
+            lastName: true,
+            email: true,
+            username: true,
+            address: true,
+            phone: true,
+            sex: true,
+            dojoId: true,
+            birthday: true,
+            profileImg: true,
+            active: true,
+            deleted: true,
+            mustChangePassword: true,
+            createdAt: true,
+            enrollmentDate: true,
             roles: {
-                include: {
-                    rol: true
+                select: {
+                    rolId: true,
+                    rol: { select: { id: true, rol: true } },
                 },
             },
             dojo: {
                 select: {
                     dojo: true,
                     id: true,
-                }
+                },
             },
             userRanks: {
                 select: {
@@ -55,26 +86,52 @@ export class UsersService {
                             belt: true,
                             icon: true,
                             code: true,
-                        }
-                    }
-                }
-            }
-        };
+                        },
+                    },
+                },
+            },
+        } as const;
     }
 
-    private readonly roleHierarchy = [
-        'Administrador',
-        'Líder Maestro',
-        'Comisión de Grado',
-        'Líder Instructor',
-        'Instructor',
-        'Estudiante',
-        'Representante',
-    ];
-
     private getVisibleRoles(highestRole: string): string[] {
-        const index = this.roleHierarchy.indexOf(highestRole);
-        return this.roleHierarchy.slice(index);
+        const index = ROLE_HIERARCHY.indexOf(
+            highestRole as (typeof ROLE_HIERARCHY)[number],
+        );
+
+        if (index < 0) {
+            return ['Representante'];
+        }
+
+        return [...ROLE_HIERARCHY.slice(index)];
+    }
+
+    private normalizeRoles(
+        roles: Array<{ rolId?: number; rol: { id: number; rol: string } }>,
+    ) {
+        return roles
+            .sort((a, b) => (a.rolId ?? 0) - (b.rolId ?? 0))
+            .map((role) => ({ rol: role.rol.rol, id: role.rol.id }));
+    }
+
+    private async getManagedDojoIds(user: UserTokenDecode): Promise<number[]> {
+        const roleNames = await this.getUserRoleNames(user);
+        const isAdmin = roleNames.includes('Administrador');
+        const isLeader = roleNames.includes('Líder Maestro');
+
+        if (isAdmin) {
+            return [];
+        }
+
+        if (!isLeader) {
+            return [user.dojoId];
+        }
+
+        const children = await this.prismaService.dojos.findMany({
+            where: { parentDojoId: user.dojoId },
+            select: { id: true },
+        });
+
+        return [user.dojoId, ...children.map((dojo) => dojo.id)];
     }
 
     async getUsers(
@@ -83,442 +140,550 @@ export class UsersService {
         userId?: string,
         deleted?: boolean,
     ) {
-        const where: any = {};
-
         const roleNames = await this.getUserRoleNames(user);
         const isAdmin = roleNames.includes('Administrador');
+        const highestRole = ROLE_HIERARCHY.find((role) =>
+            roleNames.includes(role),
+        );
+
+        const where: Prisma.UsersWhereInput = {
+            id: { not: user.id },
+        };
+
         if (isAdmin) {
             if (dojoId) {
                 where.dojoId = Number(dojoId);
             }
         } else {
-            const highestRole: string = this.roleHierarchy.find(r => roleNames.includes(r)) as string;
-            const visibleRoles = this.getVisibleRoles(highestRole);
+            const visibleRoles = this.getVisibleRoles(
+                highestRole ?? 'Representante',
+            );
             where.roles = { some: { rol: { rol: { in: visibleRoles } } } };
+            where.NOT = {
+                roles: { some: { rol: { rol: 'Administrador' } } },
+            };
 
-            const isLiderMaestroOrGrado = highestRole === 'Líder Maestro' || highestRole === 'Comisión de Grado';
-            if (isLiderMaestroOrGrado) {
+            if (
+                highestRole === 'Líder Maestro' ||
+                highestRole === 'Comisión de Grado'
+            ) {
                 const childDojos = await this.prismaService.dojos.findMany({
                     where: { parentDojoId: user.dojoId },
-                    select: { id: true }
+                    select: { id: true },
                 });
-                where.dojoId = { in: [user.dojoId, ...childDojos.map(d => d.id)] };
+                where.dojoId = {
+                    in: [user.dojoId, ...childDojos.map((dojo) => dojo.id)],
+                };
             } else {
                 where.dojoId = user.dojoId;
             }
         }
 
-        where.NOT = [
-            {
-                roles: { some: { rol: { rol: 'Administrador' } } },
-                NOT: { roles: { some: { NOT: { rol: { rol: 'Administrador' } } } } },
-            },
-        ];
-
         if (userId) {
             where.id = Number(userId);
         }
 
-        if (!deleted) {
+        const includeDeleted = deleted === true && isAdmin;
+        if (!includeDeleted) {
             where.deleted = false;
         }
 
-        try {
-            const users = await this.prismaService.users.findMany({
-                include: this.buildUserResponseInclude(),
-                where: {
-                    id: { not: user.id },
-                    ...where,
-                },
-                orderBy: {
-                    id: 'asc',
-                }
-            }).then(user => user.map(us => {
-                let { password, ...userWithoutPassword } = us;
-                return {
-                    ...userWithoutPassword,
-                    roles: us?.roles.sort((a,b) => a.rolId - b.rolId).map(role => ({ rol: role.rol.rol, id: role.rol.id })) || [],
-                }
-            }).sort((a, b) => {
-                const rankA = Math.max(...(a.userRanks?.filter(r => r.martialArt.id == 1).map(r => r.currentRankId) ?? [0]));
-                const rankB = Math.max(...(b.userRanks?.filter(r => r.martialArt.id == 1).map(r => r.currentRankId) ?? [0]));
+        const users = await this.prismaService.users.findMany({
+            select: this.buildUserResponseSelect(),
+            where,
+            orderBy: {
+                id: 'asc',
+            },
+        });
+
+        return users
+            .map((foundUser) => ({
+                ...foundUser,
+                roles: this.normalizeRoles(foundUser.roles),
+            }))
+            .sort((a, b) => {
+                const rankA = Math.max(
+                    ...(a.userRanks
+                        ?.filter((rank) => rank.martialArt.id === 1)
+                        .map((rank) => rank.currentRankId) ?? [0]),
+                );
+                const rankB = Math.max(
+                    ...(b.userRanks
+                        ?.filter((rank) => rank.martialArt.id === 1)
+                        .map((rank) => rank.currentRankId) ?? [0]),
+                );
+
                 return rankB - rankA;
-            }));
-            return users;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
+            });
     }
 
     async getProfileInfo(user: UserTokenDecode) {
-        try {
-            const userId = user.id;
-            if (!userId) {
-                badResponse.message = 'Usuario no encontrado en token';
-                return badResponse;
-            }
+        const userId = user.id;
 
-            const userFound = await this.prismaService.users.findUnique({
-                where: { id: userId },
-                select: {
-                    identification: true,
-                    name: true,
-                    lastName: true,
-                    username: true,
-                    email: true,
-                    address: true,
-                    phone: true,
-                    enrollmentDate: true,
-                    birthday: true,
-                    sex: true,
-                    roles: {
-                        select: {
-                            rol: {
-                                select: {
-                                    id: true,
-                                    rol: true
-                                }
-                            }
-                        }
-                    },
-                    dojo: {
-                        select: { dojo: true, id: true, code: true }
-                    },
-                    userRanks: {
-                        select: {
-                            martialArt: true,
-                            rank: {
-                                select: {
-                                    id: true,
-                                    rank_name: true,
-                                    belt: true,
-                                    icon: true,
-                                    code: true,
-                                }
-                            }
-                        }
-                    }
-                }
-            }).then(user => {
-                return {
-                    ...user,
-                    roles: user?.roles.map(role => ({ rol: role.rol.rol, id: role.rol.id })) || [],
-                }
-            })
-
-            if (!userFound) {
-                badResponse.message = 'Usuario no existe';
-                return badResponse;
-            }
-
-            return userFound;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+        if (!userId) {
+            throw new UnauthorizedException(
+                'Usuario no encontrado en el token',
+            );
         }
+
+        const userFound = await this.prismaService.users.findUnique({
+            where: { id: userId },
+            select: {
+                identification: true,
+                name: true,
+                lastName: true,
+                username: true,
+                email: true,
+                address: true,
+                phone: true,
+                enrollmentDate: true,
+                birthday: true,
+                sex: true,
+                mustChangePassword: true,
+                roles: {
+                    select: {
+                        rol: {
+                            select: {
+                                id: true,
+                                rol: true,
+                            },
+                        },
+                    },
+                },
+                dojo: {
+                    select: { dojo: true, id: true, code: true },
+                },
+                userRanks: {
+                    select: {
+                        martialArt: true,
+                        rank: {
+                            select: {
+                                id: true,
+                                rank_name: true,
+                                belt: true,
+                                icon: true,
+                                code: true,
+                            },
+                        },
+                    },
+                },
+            },
+        });
+
+        if (!userFound) {
+            throw new NotFoundException('Usuario no existe');
+        }
+
+        return {
+            ...userFound,
+            roles: userFound.roles.map((role) => ({
+                rol: role.rol.rol,
+                id: role.rol.id,
+            })),
+        };
     }
 
     async getAllInfoByUser(id: number, user: UserTokenDecode) {
-        try {
-            const roles = ['Administrador', 'Líder Instructor', 'Instructor', 'Líder Maestro'];
-            const findUser = await this.prismaService.users.findUnique({
-                where: { id },
+        const findUser = await this.prismaService.users.findUnique({
+            where: { id },
+            select: {
+                dojoId: true,
+                id: true,
+                deleted: true,
+            },
+        });
+
+        if (!findUser || findUser.deleted) {
+            throw new NotFoundException('Usuario no existe');
+        }
+
+        const canSeeAllDojos = hasAnyRole(user, [
+            'Administrador',
+            'Líder Maestro',
+        ]);
+
+        if (findUser.dojoId !== user.dojoId && !canSeeAllDojos) {
+            throw new ForbiddenException(
+                'No tienes permiso para ver este usuario',
+            );
+        }
+
+        const now = new Date();
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const endOfMonth = new Date(
+            now.getFullYear(),
+            now.getMonth() + 1,
+            0,
+            23,
+            59,
+            59,
+            999,
+        );
+
+        const [
+            dojoAttendance,
+            userAttendance,
+            paymentsThisMonth,
+            exams,
+            appliedStudents,
+            upcomingExamActivity,
+            activityAttendanceHistory,
+        ] = await Promise.all([
+            this.prismaService.dojoAttendance.findMany({
+                where: {
+                    dojoId: findUser.dojoId,
+                    attendanceDate: {
+                        gte: startOfMonth,
+                        lte: endOfMonth,
+                    },
+                },
                 select: {
-                    dojoId: true,
+                    scheduleId: true,
+                    attendanceDate: true,
+                },
+            }),
+            this.prismaService.dojoAttendance.findMany({
+                where: {
+                    userId: findUser.id,
+                    attendanceDate: {
+                        gte: startOfMonth,
+                        lte: endOfMonth,
+                    },
+                },
+                select: {
+                    scheduleId: true,
+                    attendanceDate: true,
+                },
+            }),
+            this.prismaService.payments.findMany({
+                where: {
+                    userId: findUser.id,
+                    payment_date: {
+                        gte: startOfMonth,
+                        lte: endOfMonth,
+                    },
+                },
+                select: {
                     id: true,
-                }
-            });
-
-            if (!findUser) {
-                badResponse.message = 'Usuario no existe';
-                return badResponse;
-            }
-
-            const userRoleNames = await this.getUserRoleNames(user);
-            if (findUser?.dojoId !== user.dojoId && !userRoleNames.some(r => roles.includes(r))) {
-                badResponse.message = 'No tienes permiso para ver este usuario';
-                return badResponse;
-            }
-            const now = new Date();
-            const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-            const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-
-            const [
-                dojoAttendance,
-                userAttendance,
-                paymentsThisMonth,
-                exams,
-                appliedStudents,
-                upcomingExamActivity,
-                activityAttendanceHistory,
-            ] = await Promise.all([
-                this.prismaService.dojoAttendance.findMany({
-                    where: {
-                        dojoId: findUser.dojoId,
-                        attendanceDate: {
-                            gte: startOfMonth,
-                            lte: endOfMonth,
-                        }
+                    payment_date: true,
+                    amount: true,
+                },
+            }),
+            this.prismaService.exams.findMany({
+                where: { userId: findUser.id },
+                include: {
+                    activity: true,
+                    martialArt: true,
+                    ranks: true,
+                },
+            }),
+            this.prismaService.appliedStudents.findMany({
+                where: { userId: findUser.id },
+                include: {
+                    activity: true,
+                    martialArt: true,
+                    ranks: true,
+                },
+            }),
+            this.prismaService.activities.findFirst({
+                where: {
+                    date: { gt: now },
+                    AppliedStudents: {
+                        some: { userId: findUser.id },
                     },
-                    select: {
-                        scheduleId: true,
-                        attendanceDate: true,
-                    }
-                }),
-                this.prismaService.dojoAttendance.findMany({
-                    where: {
-                        userId: findUser.id,
-                        attendanceDate: {
-                            gte: startOfMonth,
-                            lte: endOfMonth,
-                        }
-                    },
-                    select: {
-                        scheduleId: true,
-                        attendanceDate: true,
-                    }
-                }),
-                this.prismaService.payments.findMany({
-                    where: {
-                        userId: findUser.id,
-                        payment_date: {
-                            gte: startOfMonth,
-                            lte: endOfMonth,
-                        }
-                    },
-                    select: {
-                        id: true,
-                        payment_date: true,
-                        amount: true,
-                    }
-                }),
-                this.prismaService.exams.findMany({
-                    where: { userId: findUser.id },
-                    include: {
-                        activity: true,
-                        martialArt: true,
-                        ranks: true,
-                    }
-                }),
-                this.prismaService.appliedStudents.findMany({
-                    where: { userId: findUser.id },
-                    include: {
-                        activity: true,
-                        martialArt: true,
-                        ranks: true,
-                    }
-                }),
-                this.prismaService.activities.findFirst({
-                    where: {
-                        date: { gt: now },
-                        AppliedStudents: {
-                            some: { userId: findUser.id }
-                        }
-                    },
-                    orderBy: { date: 'asc' },
-                }),
-                this.prismaService.activityAttendance.findMany({
-                    where: { userId: findUser.id },
-                    include: { activity: true },
-                    orderBy: { activity: { date: 'desc' } }
-                }),
-            ]);
+                },
+                orderBy: { date: 'asc' },
+            }),
+            this.prismaService.activityAttendance.findMany({
+                where: { userId: findUser.id },
+                include: { activity: true },
+                orderBy: { activity: { date: 'desc' } },
+            }),
+        ]);
 
-            const normalizeDate = (date: Date) => new Date(date).toISOString().split('T')[0];
+        const normalizeDate = (date: Date) =>
+            new Date(date).toISOString().split('T')[0];
 
-            const dojoSessions = new Set(
-                dojoAttendance.map(item => `${item.scheduleId}-${normalizeDate(item.attendanceDate)}`),
-            );
+        const dojoSessions = new Set(
+            dojoAttendance.map(
+                (item) =>
+                    `${item.scheduleId}-${normalizeDate(item.attendanceDate)}`,
+            ),
+        );
 
-            const userSessions = new Set(
-                userAttendance.map(item => `${item.scheduleId}-${normalizeDate(item.attendanceDate)}`),
-            );
+        const userSessions = new Set(
+            userAttendance.map(
+                (item) =>
+                    `${item.scheduleId}-${normalizeDate(item.attendanceDate)}`,
+            ),
+        );
 
-            const attendancePercentage = dojoSessions.size > 0
-                ? Number(((userSessions.size / dojoSessions.size) * 100).toFixed(2))
+        const attendancePercentage =
+            dojoSessions.size > 0
+                ? Number(
+                      ((userSessions.size / dojoSessions.size) * 100).toFixed(
+                          2,
+                      ),
+                  )
                 : 0;
 
-            const paymentsUpToDate = paymentsThisMonth.length > 0;
+        const paymentsUpToDate = paymentsThisMonth.length > 0;
 
-            const approvedExamKeys = new Set(
-                exams.map(exam => `${exam.activityId}-${exam.martialArtId}-${exam.ranksId}`),
-            );
+        const approvedExamKeys = new Set(
+            exams.map(
+                (exam) =>
+                    `${exam.activityId}-${exam.martialArtId}-${exam.ranksId}`,
+            ),
+        );
 
-            const appliedExamKeys = new Set(
-                appliedStudents.map(applied => `${applied.activityId}-${applied.martialArtId}-${applied.ranksId}`),
-            );
+        const appliedExamKeys = new Set(
+            appliedStudents.map(
+                (applied) =>
+                    `${applied.activityId}-${applied.martialArtId}-${applied.ranksId}`,
+            ),
+        );
 
-            const examsHistory = appliedStudents.map(applied => {
-                const key = `${applied.activityId}-${applied.martialArtId}-${applied.ranksId}`;
-                const approved = approvedExamKeys.has(key);
-                return {
-                    activity: applied.activity,
-                    martialArt: applied.martialArt,
-                    rank: applied.ranks,
-                    approved,
-                };
-            });
-
-            const approvedOnly = exams
-                .filter(exam => {
-                    const key = `${exam.activityId}-${exam.martialArtId}-${exam.ranksId}`;
-                    return !appliedExamKeys.has(key);
-                })
-                .map(exam => ({
-                    activity: exam.activity,
-                    martialArt: exam.martialArt,
-                    rank: exam.ranks,
-                    approved: true,
-                }));
+        const examsHistory = appliedStudents.map((applied) => {
+            const key = `${applied.activityId}-${applied.martialArtId}-${applied.ranksId}`;
+            const approved = approvedExamKeys.has(key);
 
             return {
-                attendancePercentage,
-                paymentStatus: paymentsUpToDate ? 'AL_DIA' : 'DEUDA',
-                examsHistory: [...examsHistory, ...approvedOnly],
-                upcomingExam: upcomingExamActivity ?? null,
-                activityAttendanceHistory,
+                activity: applied.activity,
+                martialArt: applied.martialArt,
+                rank: applied.ranks,
+                approved,
             };
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
-    }
+        });
 
-    async getRoles(user: UserTokenDecode) {
-        try {
-            const roles = await this.prismaService.roles.findMany();
-            return roles;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
-    }
-
-    async getUserFormOptions(user: UserTokenDecode) {
-        try {
-            const [
-                roles,
-                dojos,
-                martialArt,
-                ranks,
-            ] = await Promise.all([
-                this.prismaService.roles.findMany(),
-                this.prismaService.dojos.findMany({
-                    select: { id: true, dojo: true }
-                }),
-                this.prismaService.martialArts.findMany(),
-                this.prismaService.ranks.findMany({
-                    select: { id: true, code: true, rank_name: true, belt: true, }
-                }),
-            ]);
-
-            return {
-                roles,
-                dojos,
-                martialArt,
-                ranks,
-            }
-
-        } catch {
-            badResponse.message = 'Error al obtener las opciones del formulario';
-            return badResponse;
-        }
-    }
-
-    async createUser(user: CreateUsersDTO, profileImg: string, currentUser: UserTokenDecode) {
-        try {
-            const isAdmin = (await this.getUserRoleNames(currentUser)).includes('Administrador');
-            const dojoId = isAdmin ? user.dojoId : currentUser.dojoId;
-            const identificationNumber = user.identification.replace(/\D/g, '');
-            const hashed = await bcrypt.hash(identificationNumber, 12);
-            const userCreated = await this.prismaService.users.create({
-                data: {
-                    identification: user.identification,
-                    name: user.name,
-                    lastName: user.lastName,
-                    password: hashed,
-                    email: user.email,
-                    username: user.username,
-                    address: user.address,
-                    phone: user.phone,
-                    sex: user.sex,
-                    dojoId: dojoId,
-                    birthday: user.birthday,
-                    profileImg: profileImg,
-                    active: true,
-                    deleted: false,
-                    enrollmentDate: user.enrollmentDate,
-                    roles: {
-                        create: user.rolIds.map(rolId => ({ rolId })),
-                    },
-                },
-                include: this.buildUserResponseInclude(),
-            });
-
-            await this.prismaService.userRanks.createMany({
-                data: user.martialArtRank.map(maritalArtRank => ({
-                    userId: userCreated.id,
-                    martialArtId: maritalArtRank.martialArtId,
-                    currentRankId: maritalArtRank.rankId,
-                }))
+        const approvedOnly = exams
+            .filter((exam) => {
+                const key = `${exam.activityId}-${exam.martialArtId}-${exam.ranksId}`;
+                return !appliedExamKeys.has(key);
             })
+            .map((exam) => ({
+                activity: exam.activity,
+                martialArt: exam.martialArt,
+                rank: exam.ranks,
+                approved: true,
+            }));
 
-            baseResponse.data = userCreated;
-            baseResponse.message = 'Usuario creado correctamente';
-            return baseResponse;
-
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
+        return {
+            attendancePercentage,
+            paymentStatus: paymentsUpToDate ? 'AL_DIA' : 'DEUDA',
+            examsHistory: [...examsHistory, ...approvedOnly],
+            upcomingExam: upcomingExamActivity ?? null,
+            activityAttendanceHistory,
+        };
     }
 
-    async updateUserPassword(user: UserTokenDecode, oldPassword: string, password: string) {
-        try {
-            const userRecord = await this.prismaService.users.findUnique({
-                where: { id: user.id },
-            });
-
-            if (!userRecord) {
-                badResponse.message = 'Usuario no encontrado';
-                return badResponse;
-            }
-
-            const isMatch = await bcrypt.compare(oldPassword, userRecord.password);
-            if (!isMatch) {
-                badResponse.message = 'Contraseña actual incorrecta';
-                return badResponse;
-            }
-
-
-            const hashed = await bcrypt.hash(password, 12);
-            await this.prismaService.users.update({
-                data: {
-                    password: hashed,
-                },
-                where: {
-                    id: user.id,
-                }
-            });
-            baseResponse.message = 'Contraseña actualizada correctamente';
-            return baseResponse;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
+    async getRoles() {
+        return this.prismaService.roles.findMany({
+            orderBy: { id: 'asc' },
+        });
     }
 
-    async updateUser(user: UpdateUserDTO, id: number, profileImg: string, currentUser: UserTokenDecode) {
-        try {
-            const userUpdated = await this.prismaService.$transaction(async (tx) => {
-                const updated = await tx.users.update({
+    async getUserFormOptions() {
+        const [roles, dojos, martialArt, ranks] = await Promise.all([
+            this.prismaService.roles.findMany(),
+            this.prismaService.dojos.findMany({
+                select: { id: true, dojo: true },
+            }),
+            this.prismaService.martialArts.findMany(),
+            this.prismaService.ranks.findMany({
+                select: { id: true, code: true, rank_name: true, belt: true },
+            }),
+        ]);
+
+        return {
+            roles,
+            dojos,
+            martialArt,
+            ranks,
+        };
+    }
+
+    async createUser(
+        user: CreateUsersDTO,
+        profileImg: string,
+        currentUser: UserTokenDecode,
+    ) {
+        const currentRoles = await this.getUserRoleNames(currentUser);
+        const isAdmin = currentRoles.includes('Administrador');
+
+        if (!isAdmin && !hasAnyRole(currentUser, MANAGE_USERS_ROLES)) {
+            throw new ForbiddenException(
+                'No tienes permisos para crear usuarios',
+            );
+        }
+
+        if (!isAdmin) {
+            await this.assertAssignableRoles(user.rolIds, currentRoles);
+        }
+
+        const dojoId = isAdmin ? user.dojoId : currentUser.dojoId;
+        const generatedPassword = user.password
+            ? undefined
+            : randomBytes(12).toString('base64url');
+        const password = await bcrypt.hash(
+            user.password ?? generatedPassword!,
+            12,
+        );
+
+        const userCreated = await this.prismaService.$transaction(
+            async (transaction) => {
+                const created = await transaction.users.create({
+                    data: {
+                        identification: user.identification,
+                        name: user.name,
+                        lastName: user.lastName,
+                        password,
+                        email: user.email,
+                        username: user.username,
+                        address: user.address,
+                        phone: user.phone,
+                        sex: user.sex,
+                        dojoId,
+                        birthday: user.birthday,
+                        profileImg,
+                        active: true,
+                        deleted: false,
+                        mustChangePassword: true,
+                        enrollmentDate: user.enrollmentDate,
+                        roles: {
+                            create: user.rolIds.map((rolId) => ({ rolId })),
+                        },
+                    },
+                    select: this.buildUserResponseSelect(),
+                });
+
+                await transaction.userRanks.createMany({
+                    data: user.martialArtRank.map((martialArtRank) => ({
+                        userId: created.id,
+                        martialArtId: martialArtRank.martialArtId,
+                        currentRankId: martialArtRank.rankId,
+                    })),
+                });
+
+                return created;
+            },
+        );
+
+        return ok(
+            {
+                ...userCreated,
+                roles: this.normalizeRoles(userCreated.roles),
+                ...(generatedPassword
+                    ? { temporaryPassword: generatedPassword }
+                    : {}),
+            },
+            'Usuario creado correctamente',
+        );
+    }
+
+    async updateUserPassword(
+        user: UserTokenDecode,
+        oldPassword: string,
+        password: string,
+    ) {
+        const userRecord = await this.prismaService.users.findUnique({
+            where: { id: user.id },
+            select: { id: true, password: true, deleted: true },
+        });
+
+        if (!userRecord || userRecord.deleted) {
+            throw new NotFoundException('Usuario no encontrado');
+        }
+
+        const isMatch = await bcrypt.compare(oldPassword, userRecord.password);
+        if (!isMatch) {
+            throw new UnauthorizedException('Contraseña actual incorrecta');
+        }
+
+        const hashed = await bcrypt.hash(password, 12);
+        await this.prismaService.users.update({
+            where: { id: user.id },
+            data: {
+                password: hashed,
+                mustChangePassword: false,
+                tokenVersion: { increment: 1 },
+            },
+        });
+
+        return ok(null, 'Contraseña actualizada correctamente');
+    }
+
+    async updateUser(
+        user: UpdateUserDTO,
+        id: number,
+        profileImg: string,
+        currentUser: UserTokenDecode,
+    ) {
+        const targetUser = await this.prismaService.users.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                dojoId: true,
+                deleted: true,
+                roles: { select: { rol: { select: { rol: true } } } },
+            },
+        });
+
+        if (!targetUser || targetUser.deleted) {
+            throw new NotFoundException('Usuario no existe');
+        }
+
+        const currentRoles = await this.getUserRoleNames(currentUser);
+        const isAdmin = currentRoles.includes('Administrador');
+        const isSelf = currentUser.id === id;
+        const canManageUsers = hasAnyRole(currentUser, MANAGE_USERS_ROLES);
+        const canManageRoles = hasAnyRole(currentUser, MANAGE_ROLES_ROLES);
+
+        if (!isSelf && !canManageUsers) {
+            throw new ForbiddenException(
+                'No tienes permisos para actualizar este usuario',
+            );
+        }
+
+        if (!isAdmin && !isSelf) {
+            const managedDojoIds = await this.getManagedDojoIds(currentUser);
+            if (!managedDojoIds.includes(targetUser.dojoId)) {
+                throw new ForbiddenException(
+                    'No puedes administrar usuarios de otro dojo',
+                );
+            }
+        }
+
+        if (user.rolIds?.length) {
+            if (!canManageRoles) {
+                throw new ForbiddenException(
+                    'No tienes permisos para asignar roles',
+                );
+            }
+            if (!isAdmin) {
+                await this.assertAssignableRoles(user.rolIds, currentRoles);
+            }
+        }
+
+        if (user.martialArtRank?.length && !canManageUsers) {
+            throw new ForbiddenException(
+                'No tienes permisos para actualizar rangos',
+            );
+        }
+
+        if (user.password && !isAdmin) {
+            throw new ForbiddenException(
+                'Usa el endpoint de cambio de contraseña para actualizar tu clave',
+            );
+        }
+
+        const password = user.password
+            ? await bcrypt.hash(user.password, 12)
+            : undefined;
+
+        const userUpdated = await this.prismaService.$transaction(
+            async (transaction) => {
+                const updated = await transaction.users.update({
+                    where: { id },
                     data: {
                         identification: user.identification,
                         name: user.name,
@@ -529,68 +694,142 @@ export class UsersService {
                         address: user.address,
                         phone: user.phone,
                         birthday: user.birthday,
-                        profileImg: profileImg,
+                        ...(profileImg ? { profileImg } : {}),
+                        ...(password
+                            ? {
+                                  password,
+                                  mustChangePassword: false,
+                                  tokenVersion: { increment: 1 },
+                              }
+                            : {}),
                     },
-                    where: {
-                        id: id,
-                    },
-                    include: this.buildUserResponseInclude(),
+                    select: this.buildUserResponseSelect(),
                 });
 
-                const canManageRoles = id !== currentUser.id;
+                if (user.rolIds?.length) {
+                    await transaction.userRoles.createMany({
+                        data: user.rolIds.map((rolId) => ({
+                            userId: id,
+                            rolId,
+                        })),
+                        skipDuplicates: true,
+                    });
+                }
 
-                if (canManageRoles) {
-                    if (user.rolIds?.length) {
-                        await tx.userRoles.createMany({
-                            data: user.rolIds.map(rolId => ({ userId: id, rolId })),
-                            skipDuplicates: true,
-                        });
-                    }
-
-                    if (user.martialArtRank?.length) {
-                        for (const { martialArtId, rankId } of user.martialArtRank) {
-                            await tx.userRanks.upsert({
-                                where: {
-                                    userId_martialArtId: { userId: id, martialArtId },
+                if (user.martialArtRank?.length) {
+                    for (const {
+                        martialArtId,
+                        rankId,
+                    } of user.martialArtRank) {
+                        await transaction.userRanks.upsert({
+                            where: {
+                                userId_martialArtId: {
+                                    userId: id,
+                                    martialArtId,
                                 },
-                                update: { currentRankId: rankId },
-                                create: { userId: id, martialArtId, currentRankId: rankId },
-                            });
-                        }
+                            },
+                            update: { currentRankId: rankId },
+                            create: {
+                                userId: id,
+                                martialArtId,
+                                currentRankId: rankId,
+                            },
+                        });
                     }
                 }
 
                 return updated;
-            });
+            },
+        );
 
-            baseResponse.data = userUpdated;
-            baseResponse.message = 'Usuario actualizado correctamente';
-            return baseResponse;
-
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
+        return ok(
+            {
+                ...userUpdated,
+                roles: this.normalizeRoles(userUpdated.roles),
+            },
+            'Usuario actualizado correctamente',
+        );
     }
 
-    async deleteUser(id: number) {
-        try {
-            await this.prismaService.users.update({
-                data: {
-                    deleted: true,
-                    active: false,
-                },
-                where: {
-                    id: id,
-                }
-            });
-            baseResponse.message = 'Usuario eliminado correctamente';
-            return baseResponse;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+    async deleteUser(id: number, currentUser: UserTokenDecode) {
+        if (id === currentUser.id) {
+            throw new ForbiddenException(
+                'No puedes eliminar tu propio usuario',
+            );
+        }
+
+        const targetUser = await this.prismaService.users.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                deleted: true,
+                dojoId: true,
+                roles: { select: { rol: { select: { rol: true } } } },
+            },
+        });
+
+        if (!targetUser || targetUser.deleted) {
+            throw new NotFoundException('Usuario no existe');
+        }
+
+        const currentRoles = await this.getUserRoleNames(currentUser);
+        const isAdmin = currentRoles.includes('Administrador');
+        const targetIsAdmin = targetUser.roles.some(
+            (role) => role.rol.rol === 'Administrador',
+        );
+
+        if (targetIsAdmin && !isAdmin) {
+            throw new ForbiddenException(
+                'No puedes eliminar a un administrador',
+            );
+        }
+
+        if (!isAdmin) {
+            const managedDojoIds = await this.getManagedDojoIds(currentUser);
+            if (!managedDojoIds.includes(targetUser.dojoId)) {
+                throw new ForbiddenException(
+                    'No puedes eliminar usuarios de otro dojo',
+                );
+            }
+        }
+
+        await this.prismaService.users.update({
+            where: { id },
+            data: {
+                deleted: true,
+                active: false,
+                tokenVersion: { increment: 1 },
+            },
+        });
+
+        return ok(null, 'Usuario eliminado correctamente');
+    }
+
+    private async assertAssignableRoles(
+        roleIds: number[],
+        currentRoles: string[],
+    ): Promise<void> {
+        if (!roleIds.length) {
+            return;
+        }
+
+        const roles = await this.prismaService.roles.findMany({
+            where: { id: { in: roleIds } },
+            select: { rol: true },
+        });
+
+        if (roles.length !== new Set(roleIds).size) {
+            throw new ConflictException('Uno o más roles no existen');
+        }
+
+        const hasPrivilegedRole = roles.some((role) =>
+            ['Administrador', 'Líder Maestro'].includes(role.rol),
+        );
+
+        if (hasPrivilegedRole && !currentRoles.includes('Administrador')) {
+            throw new ForbiddenException(
+                'Solo un administrador puede asignar roles privilegiados',
+            );
         }
     }
 }

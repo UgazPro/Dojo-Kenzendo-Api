@@ -1,5 +1,12 @@
 import { Transform } from 'class-transformer';
-import { IsDate, IsEmail, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, MaxLength, Min } from 'class-validator';
+import {
+    IsDate,
+    IsNotEmpty,
+    IsNumber,
+    IsOptional,
+    IsPositive,
+    IsString,
+} from 'class-validator';
 
 export class PaymentMethodDto {
     @IsString()
@@ -21,7 +28,7 @@ export class PaymentMethodDto {
     @IsOptional()
     @IsString()
     email?: string;
-    
+
     @IsOptional()
     @IsString()
     identification?: string;
@@ -57,11 +64,11 @@ export class PaymentFilterDto {
 
     @IsOptional()
     @IsDate()
-    @Transform(({ value }) => value ? new Date(value) : undefined)
+    @Transform(({ value }) => (value ? new Date(value) : undefined))
     startDate?: Date;
 
     @IsOptional()
     @IsDate()
-    @Transform(({ value }) => value ? new Date(value) : undefined)
+    @Transform(({ value }) => (value ? new Date(value) : undefined))
     endDate?: Date;
 }

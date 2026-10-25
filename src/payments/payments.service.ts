@@ -1,25 +1,42 @@
 import { PrismaService } from '@/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ForbiddenException,
+    Injectable,
+    InternalServerErrorException,
+    NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@/generated/prisma/client';
 import { PaymentDto, PaymentFilterDto, PaymentMethodDto } from './payments.dto';
-import { badResponse, baseResponse } from '@/utilities/base.dto';
+import { ok } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
-import { resolveTokenRoleNames } from '@/users/users.service';
+import { hasAnyRole } from '@/common/auth/roles';
+
+const MANAGE_PAYMENTS_ROLES = [
+    'Administrador',
+    'Líder Instructor',
+    'Instructor',
+] as const;
 
 @Injectable()
 export class PaymentsService {
+    constructor(private readonly prismaService: PrismaService) {}
 
-    constructor(private readonly prismaService: PrismaService) {
+    private isAdmin(user: UserTokenDecode): boolean {
+        return hasAnyRole(user, ['Administrador']);
+    }
 
+    private isManager(user: UserTokenDecode): boolean {
+        return hasAnyRole(user, MANAGE_PAYMENTS_ROLES);
     }
 
     async getMonthlyPayment(user: UserTokenDecode, dojoId: string) {
-        const where: any = {};
+        const where: { dojoId?: number } = {};
 
-        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
-        if (!isAdmin) {
+        if (!this.isAdmin(user)) {
             where.dojoId = user.dojoId;
-        } else {
-            if (dojoId) where.dojoId = Number(dojoId);
+        } else if (dojoId) {
+            where.dojoId = Number(dojoId);
         }
 
         try {
@@ -28,58 +45,90 @@ export class PaymentsService {
                 orderBy: { id: 'asc' },
             });
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener las mensualidades',
+            );
         }
     }
 
-    async createMonthlyPayment(user: UserTokenDecode, data: { amount: number; description?: string }) {
+    async createMonthlyPayment(
+        user: UserTokenDecode,
+        data: { amount: number; description?: string },
+    ) {
         try {
             const created = await this.prismaService.monthlyPayments.create({
                 data: {
                     dojoId: user.dojoId,
                     amount: data.amount,
-                    description: data.description ? data.description : '',
-                }
+                    description: data.description ?? '',
+                },
             });
-            baseResponse.data = created;
-            baseResponse.message = 'Mensualidad creada correctamente';
-            return baseResponse;
+
+            return ok(created, 'Mensualidad creada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al crear la mensualidad',
+            );
         }
     }
-    async updateMonthlyPayment(user: UserTokenDecode, id: number, data: { amount: number; description?: string }) {
+
+    async updateMonthlyPayment(
+        user: UserTokenDecode,
+        id: number,
+        data: { amount: number; description?: string },
+    ) {
+        const monthlyPayment =
+            await this.prismaService.monthlyPayments.findUnique({
+                where: { id },
+                select: { id: true, dojoId: true },
+            });
+
+        if (!monthlyPayment) {
+            throw new NotFoundException('Mensualidad no encontrada');
+        }
+
+        if (!this.isAdmin(user) && monthlyPayment.dojoId !== user.dojoId) {
+            throw new ForbiddenException(
+                'No puedes modificar mensualidades de otro dojo',
+            );
+        }
+
         try {
             const updated = await this.prismaService.monthlyPayments.update({
                 where: { id },
                 data: {
-                    dojoId: user.dojoId,
                     amount: data.amount,
-                    description: data.description ? data.description : '',
-                }
+                    description: data.description ?? '',
+                },
             });
-            baseResponse.data = updated;
-            baseResponse.message = 'Mensualidad actualizada correctamente';
-            return baseResponse;
+
+            return ok(updated, 'Mensualidad actualizada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al actualizar la mensualidad',
+            );
         }
     }
 
     async getPaymentMethods(user: UserTokenDecode, dojoId: string) {
-        const where: any = {};
+        const where: { dojoId?: number } = {};
 
-        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
-        if (!isAdmin) {
+        if (!this.isAdmin(user)) {
             where.dojoId = user.dojoId;
-        } else {
-            if (dojoId) where.dojoId = Number(dojoId);
+        } else if (dojoId) {
+            where.dojoId = Number(dojoId);
         }
 
         try {
@@ -88,145 +137,307 @@ export class PaymentsService {
                 orderBy: { id: 'asc' },
             });
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener los métodos de pago',
+            );
         }
     }
 
     async createPaymentMethod(user: UserTokenDecode, data: PaymentMethodDto) {
         try {
-            
             const created = await this.prismaService.paymentMethods.create({
                 data: {
                     bank: data.bank,
                     payment_method: data.payment_method,
                     dojoId: user.dojoId,
-                    email: data.email ? data.email : '',
-                    account: data.account ? data.account : '',
-                    phone: data.phone ? data.phone : '',
-                    identification: data.identification || '',
+                    email: data.email ?? '',
+                    account: data.account ?? '',
+                    phone: data.phone ?? '',
+                    identification: data.identification ?? '',
                 },
             });
-            baseResponse.data = created;
-            baseResponse.message = 'Método de pago creado correctamente';
-            return baseResponse;
+
+            return ok(created, 'Método de pago creado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al crear el método de pago',
+            );
         }
     }
 
-    async updatePaymentMethod(user: UserTokenDecode, id: number, data: PaymentMethodDto) {
+    async updatePaymentMethod(
+        user: UserTokenDecode,
+        id: number,
+        data: PaymentMethodDto,
+    ) {
+        const paymentMethod =
+            await this.prismaService.paymentMethods.findUnique({
+                where: { id },
+                select: { id: true, dojoId: true },
+            });
+
+        if (!paymentMethod) {
+            throw new NotFoundException('Método de pago no encontrado');
+        }
+
+        if (!this.isAdmin(user) && paymentMethod.dojoId !== user.dojoId) {
+            throw new ForbiddenException(
+                'No puedes modificar métodos de pago de otro dojo',
+            );
+        }
+
         try {
             const updated = await this.prismaService.paymentMethods.update({
                 where: { id },
                 data: {
                     bank: data.bank,
                     payment_method: data.payment_method,
-                    dojoId: user.dojoId,
-                    email: data.email ? data.email : '',
-                    account: data.account ? data.account : '',
-                    phone: data.phone ? data.phone : '',
-                    identification: data.identification,
+                    email: data.email ?? '',
+                    account: data.account ?? '',
+                    phone: data.phone ?? '',
+                    identification: data.identification ?? '',
                 },
             });
-            baseResponse.data = updated;
-            baseResponse.message = 'Método de pago actualizado correctamente';
-            return baseResponse;
+
+            return ok(updated, 'Método de pago actualizado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al actualizar el método de pago',
+            );
         }
     }
 
-    async deletePaymentMethod(id: number) {
+    async deletePaymentMethod(user: UserTokenDecode, id: number) {
+        const paymentMethod =
+            await this.prismaService.paymentMethods.findUnique({
+                where: { id },
+                select: { id: true, dojoId: true },
+            });
+
+        if (!paymentMethod) {
+            throw new NotFoundException('Método de pago no encontrado');
+        }
+
+        if (!this.isAdmin(user) && paymentMethod.dojoId !== user.dojoId) {
+            throw new ForbiddenException(
+                'No puedes eliminar métodos de pago de otro dojo',
+            );
+        }
+
         try {
             await this.prismaService.paymentMethods.delete({ where: { id } });
-            baseResponse.message = 'Método de pago eliminado correctamente';
-            return baseResponse;
+            return ok(null, 'Método de pago eliminado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al eliminar el método de pago',
+            );
         }
     }
 
     async getPayments(user: UserTokenDecode, filters?: PaymentFilterDto) {
-        const where: any = {};
+        const where: Prisma.PaymentsWhereInput = {};
 
         if (filters?.userId) where.userId = filters.userId;
-        if (filters?.paymentMethodId) where.paymentMethodId = filters.paymentMethodId;  
-        if (filters?.startDate || filters?.endDate) {
-            where.payment_date = {};
-            if (filters?.startDate) where.payment_date.gte = filters?.startDate;
-            if (filters?.endDate) {
-                const end = new Date(filters?.endDate);
-                end.setHours(23, 59, 59, 999);
-                where.payment_date.lte = end;
-            }
+        if (filters?.paymentMethodId) {
+            where.paymentMethodId = filters.paymentMethodId;
         }
 
-        const isAdmin = resolveTokenRoleNames(user).includes('Administrador');
-        if (!isAdmin) {
-            where.paymentMethod = { dojoId: user.dojoId };
-        } else {
-            if (filters?.dojoId) {
-                where.paymentMethod = { dojoId: filters.dojoId };
+        if (!this.isManager(user)) {
+            where.userId = user.id;
+        }
+
+        if (filters?.startDate || filters?.endDate) {
+            const paymentDate: { gte?: Date; lte?: Date } = {};
+            if (filters?.startDate) {
+                paymentDate.gte = filters.startDate;
             }
+            if (filters?.endDate) {
+                const end = new Date(filters.endDate);
+                end.setHours(23, 59, 59, 999);
+                paymentDate.lte = end;
+            }
+            where.payment_date = paymentDate;
+        }
+
+        if (!this.isAdmin(user)) {
+            where.paymentMethod = { dojoId: user.dojoId };
+        } else if (filters?.dojoId) {
+            where.paymentMethod = { dojoId: filters.dojoId };
         }
 
         try {
-            const payments = await this.prismaService.payments.findMany({
+            return await this.prismaService.payments.findMany({
                 where,
                 include: {
                     user: {
-                        select: { id: true, name: true, lastName: true, identification: true }
+                        select: {
+                            id: true,
+                            name: true,
+                            lastName: true,
+                            identification: true,
+                        },
                     },
                     paymentMethod: {
-                        select: { id: true, payment_method: true, bank: true, dojoId: true }
-                    }
+                        select: {
+                            id: true,
+                            payment_method: true,
+                            bank: true,
+                            dojoId: true,
+                        },
+                    },
                 },
                 orderBy: { payment_date: 'desc' },
             });
-            return payments;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener los pagos',
+            );
         }
     }
 
-    async createPayment(data: PaymentDto) {
+    async createPayment(user: UserTokenDecode, data: PaymentDto) {
+        const [targetUser, paymentMethod] = await Promise.all([
+            this.prismaService.users.findUnique({
+                where: { id: data.userId },
+                select: { id: true, dojoId: true, active: true, deleted: true },
+            }),
+            this.prismaService.paymentMethods.findUnique({
+                where: { id: data.paymentMethodId },
+                select: { id: true, dojoId: true },
+            }),
+        ]);
+
+        if (!targetUser || targetUser.deleted || !targetUser.active) {
+            throw new NotFoundException('Usuario no encontrado');
+        }
+
+        if (!paymentMethod) {
+            throw new NotFoundException('Método de pago no encontrado');
+        }
+
+        if (!this.isAdmin(user)) {
+            if (
+                targetUser.dojoId !== user.dojoId ||
+                paymentMethod.dojoId !== user.dojoId
+            ) {
+                throw new ForbiddenException(
+                    'No puedes registrar pagos de otro dojo',
+                );
+            }
+        } else if (targetUser.dojoId !== paymentMethod.dojoId) {
+            throw new BadRequestException(
+                'El usuario y el método de pago pertenecen a dojos distintos',
+            );
+        }
+
         try {
             const created = await this.prismaService.payments.create({
                 data,
             });
-            baseResponse.data = created;
-            baseResponse.message = 'Pago registrado correctamente';
-            return baseResponse;
+
+            return ok(created, 'Pago registrado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al registrar el pago',
+            );
         }
     }
 
-    async updatePayment(id: number, data: PaymentDto) {
+    async updatePayment(user: UserTokenDecode, id: number, data: PaymentDto) {
+        const payment = await this.prismaService.payments.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                paymentMethod: { select: { dojoId: true } },
+            },
+        });
+
+        if (!payment) {
+            throw new NotFoundException('Pago no encontrado');
+        }
+
+        if (
+            !this.isAdmin(user) &&
+            payment.paymentMethod.dojoId !== user.dojoId
+        ) {
+            throw new ForbiddenException(
+                'No puedes modificar pagos de otro dojo',
+            );
+        }
+
+        const [targetUser, paymentMethod] = await Promise.all([
+            this.prismaService.users.findUnique({
+                where: { id: data.userId },
+                select: { id: true, dojoId: true, active: true, deleted: true },
+            }),
+            this.prismaService.paymentMethods.findUnique({
+                where: { id: data.paymentMethodId },
+                select: { id: true, dojoId: true },
+            }),
+        ]);
+
+        if (!targetUser || targetUser.deleted || !targetUser.active) {
+            throw new NotFoundException('Usuario no encontrado');
+        }
+
+        if (!paymentMethod) {
+            throw new NotFoundException('Método de pago no encontrado');
+        }
+
+        if (!this.isAdmin(user)) {
+            if (
+                targetUser.dojoId !== user.dojoId ||
+                paymentMethod.dojoId !== user.dojoId
+            ) {
+                throw new ForbiddenException(
+                    'No puedes mover pagos a otro dojo',
+                );
+            }
+        } else if (targetUser.dojoId !== paymentMethod.dojoId) {
+            throw new BadRequestException(
+                'El usuario y el método de pago pertenecen a dojos distintos',
+            );
+        }
+
         try {
             const updated = await this.prismaService.payments.update({
                 where: { id },
                 data,
             });
-            baseResponse.data = updated;
-            baseResponse.message = 'Pago actualizado correctamente';
-            return baseResponse;
+
+            return ok(updated, 'Pago actualizado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof InternalServerErrorException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al actualizar el pago',
+            );
         }
     }
 }
