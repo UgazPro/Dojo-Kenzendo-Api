@@ -1,13 +1,24 @@
 import { PrismaService } from '@/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
-import { badResponse, baseResponse } from '@/utilities/base.dto';
+import {
+    Injectable,
+    BadRequestException,
+    ForbiddenException,
+    InternalServerErrorException,
+    NotFoundException,
+    HttpException,
+} from '@nestjs/common';
+import { ok } from '@/utilities/base.dto';
+import { hasAnyRole } from '@/common/auth/roles';
+import { UserTokenDecode } from '@/users/users.dto';
 
 @Injectable()
 export class DojoHierarchyService {
+    constructor(private readonly prismaService: PrismaService) {}
 
-    constructor(private readonly prismaService: PrismaService) { }
-
-    private async isDescendantOf(dojoId: number, ancestorId: number): Promise<boolean> {
+    private async isDescendantOf(
+        dojoId: number,
+        ancestorId: number,
+    ): Promise<boolean> {
         let currentId: number | null = dojoId;
 
         while (currentId != null) {
@@ -26,7 +37,17 @@ export class DojoHierarchyService {
         return false;
     }
 
-    async linkDojoParent(dojoId: number, parentDojoId?: number) {
+    async linkDojoParent(
+        dojoId: number,
+        parentDojoId: number | undefined,
+        user: UserTokenDecode,
+    ) {
+        if (!hasAnyRole(user, ['Administrador']) && user.dojoId !== dojoId) {
+            throw new ForbiddenException(
+                'No puedes modificar la jerarquía de otro dojo',
+            );
+        }
+
         try {
             const dojo = await this.prismaService.dojos.findUnique({
                 where: { id: dojoId },
@@ -34,8 +55,7 @@ export class DojoHierarchyService {
             });
 
             if (!dojo) {
-                badResponse.message = 'Dojo no encontrado';
-                return badResponse;
+                throw new NotFoundException('Dojo no encontrado');
             }
 
             if (parentDojoId != null) {
@@ -45,18 +65,19 @@ export class DojoHierarchyService {
                 });
 
                 if (!parent) {
-                    badResponse.message = 'Dojo padre no encontrado';
-                    return badResponse;
+                    throw new NotFoundException('Dojo padre no encontrado');
                 }
 
                 if (parentDojoId === dojoId) {
-                    badResponse.message = 'Un dojo no puede ser hijo de sí mismo';
-                    return badResponse;
+                    throw new BadRequestException(
+                        'Un dojo no puede ser hijo de sí mismo',
+                    );
                 }
 
                 if (await this.isDescendantOf(parentDojoId, dojoId)) {
-                    badResponse.message = 'No se puede enlazar porque crearía un ciclo en la jerarquía';
-                    return badResponse;
+                    throw new BadRequestException(
+                        'No se puede enlazar porque crearía un ciclo en la jerarquía',
+                    );
                 }
             }
 
@@ -65,16 +86,20 @@ export class DojoHierarchyService {
                 data: { parentDojoId: parentDojoId ?? null },
             });
 
-            baseResponse.data = updatedDojo;
-            baseResponse.message = parentDojoId
-                ? 'Dojo padre enlazado correctamente'
-                : 'Enlace de dojo padre eliminado correctamente';
-            return baseResponse;
-        }
-        catch (error) {
-            badResponse.data = error;
-            badResponse.message = 'Error al enlazar el dojo padre';
-            return badResponse;
+            return ok(
+                updatedDojo,
+                parentDojoId
+                    ? 'Dojo padre enlazado correctamente'
+                    : 'Enlace de dojo padre eliminado correctamente',
+            );
+        } catch (error) {
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al enlazar el dojo padre',
+            );
         }
     }
 }

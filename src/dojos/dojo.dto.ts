@@ -1,5 +1,16 @@
-import { Transform, Type } from "class-transformer";
-import { IsArray, IsBoolean, IsDate, IsNumber, IsOptional, IsString, Max, Min, ValidateNested } from "class-validator";
+import { Transform, Type } from 'class-transformer';
+import {
+    ArrayMinSize,
+    IsArray,
+    IsBoolean,
+    IsDate,
+    IsNumber,
+    IsOptional,
+    IsString,
+    Max,
+    Min,
+    ValidateNested,
+} from 'class-validator';
 
 export class SocialMediaDto {
     @IsString()
@@ -71,6 +82,7 @@ export class LinkDojoParentDto {
 
 export class ScheduleDojoDTO {
     @IsArray()
+    @ArrayMinSize(1)
     @ValidateNested({ each: true })
     @Type(() => ScheduleDTO)
     schedule!: ScheduleDTO[];
@@ -119,6 +131,7 @@ export class MarkAttendanceDto {
     scheduleId!: number; // El ID del horario detectado o seleccionado
 
     @IsArray()
+    @ArrayMinSize(1)
     @IsNumber({}, { each: true })
     userIds!: number[]; // Lista de IDs de alumnos presentes
 }

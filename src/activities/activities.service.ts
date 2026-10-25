@@ -1,15 +1,170 @@
 import { PrismaService } from '@/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
-import { ActivityDto, ActivityFilterDto, ActivityImagesDto, AppliedManyStudentsDto, AppliedStudentDto, AuthorizeAppliedDto, ExamDto, ExamStudentsDto, MarkActivityAttendanceDto } from './activities.dto';
-import { badResponse, baseResponse } from '@/utilities/base.dto';
+import {
+    Injectable,
+    BadRequestException,
+    ForbiddenException,
+    InternalServerErrorException,
+    NotFoundException,
+    HttpException,
+} from '@nestjs/common';
+import {
+    ActivityDto,
+    ActivityFilterDto,
+    ActivityImagesDto,
+    AppliedManyStudentsDto,
+    AuthorizeAppliedDto,
+    ExamStudentsDto,
+    MarkActivityAttendanceDto,
+} from './activities.dto';
+import { ok } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
-import { resolveTokenRoleNames } from '@/users/users.service';
-import { id } from 'date-fns/locale';
+import { hasAnyRole, resolveTokenRoleNames } from '@/common/auth/roles';
+
+const MANAGER_ROLES = [
+    'Administrador',
+    'Líder Maestro',
+    'Comisión de Grado',
+    'Líder Instructor',
+    'Instructor',
+] as const;
 
 @Injectable()
 export class ActivitiesService {
-    constructor(private readonly prismaService: PrismaService) {
+    constructor(private readonly prismaService: PrismaService) {}
 
+    private isManager(user: UserTokenDecode): boolean {
+        return hasAnyRole(user, MANAGER_ROLES);
+    }
+
+    private async getAllowedDojoIds(
+        user: UserTokenDecode,
+    ): Promise<number[] | null> {
+        if (hasAnyRole(user, ['Administrador'])) {
+            return null;
+        }
+
+        if (hasAnyRole(user, ['Líder Maestro'])) {
+            const children = await this.prismaService.dojos.findMany({
+                where: { parentDojoId: user.dojoId },
+                select: { id: true },
+            });
+
+            return [user.dojoId, ...children.map((dojo) => dojo.id)];
+        }
+
+        return [user.dojoId];
+    }
+
+    private async assertDojosInScope(
+        dojoIds: number[],
+        user: UserTokenDecode,
+    ): Promise<void> {
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
+
+        if (allowedDojoIds === null) {
+            return;
+        }
+
+        if (dojoIds.some((dojoId) => !allowedDojoIds.includes(dojoId))) {
+            throw new ForbiddenException(
+                'No puedes administrar actividades de otro dojo',
+            );
+        }
+    }
+
+    private async assertUsersInScope(
+        userIds: number[],
+        user: UserTokenDecode,
+    ): Promise<void> {
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
+
+        if (allowedDojoIds === null) {
+            return;
+        }
+
+        const uniqueUserIds = [...new Set(userIds)];
+        const users = await this.prismaService.users.findMany({
+            where: { id: { in: uniqueUserIds } },
+            select: { id: true, dojoId: true },
+        });
+
+        if (users.length !== uniqueUserIds.length) {
+            throw new NotFoundException('Uno o más usuarios no existen');
+        }
+
+        if (
+            users.some(
+                (foundUser) => !allowedDojoIds.includes(foundUser.dojoId),
+            )
+        ) {
+            throw new ForbiddenException(
+                'No puedes administrar usuarios de otro dojo',
+            );
+        }
+    }
+
+    private async assertActivityInScope(
+        activityId: number,
+        user: UserTokenDecode,
+    ): Promise<void> {
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
+
+        if (allowedDojoIds === null) {
+            return;
+        }
+
+        const activity = await this.prismaService.activities.findUnique({
+            where: { id: activityId },
+            select: {
+                deleted: true,
+                ActivityDojos: { select: { dojoId: true } },
+            },
+        });
+
+        if (!activity || activity.deleted) {
+            throw new NotFoundException('Actividad no encontrada');
+        }
+
+        if (
+            !activity.ActivityDojos.some((activityDojo) =>
+                allowedDojoIds.includes(activityDojo.dojoId),
+            )
+        ) {
+            throw new ForbiddenException(
+                'No puedes administrar actividades de otro dojo',
+            );
+        }
+    }
+
+    private async assertApplicationsInScope(
+        ids: number[],
+        user: UserTokenDecode,
+    ): Promise<void> {
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
+
+        if (allowedDojoIds === null) {
+            return;
+        }
+
+        const applications = await this.prismaService.appliedStudents.findMany({
+            where: { id: { in: ids } },
+            select: { user: { select: { dojoId: true } } },
+        });
+
+        if (applications.length !== new Set(ids).size) {
+            throw new NotFoundException('Una o más postulaciones no existen');
+        }
+
+        if (
+            applications.some(
+                (application) =>
+                    !allowedDojoIds.includes(application.user.dojoId),
+            )
+        ) {
+            throw new ForbiddenException(
+                'No puedes administrar postulaciones de otro dojo',
+            );
+        }
     }
 
     async getActivities(filters: ActivityFilterDto) {
@@ -45,7 +200,6 @@ export class ActivitiesService {
         }
 
         try {
-            const getPostulated = await this.prismaService.appliedStudents.findMany();
             const activities = await this.prismaService.activities.findMany({
                 where,
                 include: {
@@ -56,21 +210,31 @@ export class ActivitiesService {
                                     id: true,
                                     dojo: true,
                                     address: true,
-                                }
-                            }
-                        }
+                                },
+                            },
+                        },
+                    },
+                    _count: {
+                        select: {
+                            AppliedStudents: true,
+                        },
                     },
                 },
                 orderBy: { date: 'asc' },
-            }).then(results => results.map(activity => ({
+            });
+
+            return activities.map(({ _count, ...activity }) => ({
                 ...activity,
-                postulated: getPostulated.filter(p => p.activityId === activity.id).length,
-            })));
-            return activities;
+                postulated: _count.AppliedStudents,
+            }));
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener las actividades',
+            );
         }
     }
 
@@ -101,27 +265,34 @@ export class ActivitiesService {
                         include: {
                             dojo: {
                                 select: { id: true, dojo: true, address: true },
-                            }
-                        }
+                            },
+                        },
                     },
-                }
+                },
             });
             return activity;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async createActivity(activity: ActivityDto) {
+    async createActivity(activity: ActivityDto, user: UserTokenDecode) {
+        await this.assertDojosInScope(activity.dojoIds, user);
+
         const today = new Date();
         const minDate = new Date();
         minDate.setDate(today.getDate() + 7);
 
         if (activity.date < minDate) {
-            badResponse.message = 'La fecha debe ser al menos 7 días después de hoy';
-            return badResponse;
+            throw new BadRequestException(
+                'La fecha debe ser al menos 7 días después de hoy',
+            );
         }
 
         try {
@@ -135,11 +306,11 @@ export class ActivitiesService {
                     latitude: activity.latitude,
                     longitude: activity.longitude,
                     price: activity.price,
-                }
+                },
             });
 
             await this.prismaService.activityDojos.createMany({
-                data: activity.dojoIds.map(dojoId => ({
+                data: activity.dojoIds.map((dojoId) => ({
                     dojoId,
                     activityId: created.id,
                 })),
@@ -153,30 +324,40 @@ export class ActivitiesService {
                         select: {
                             dojo: {
                                 select: { id: true, dojo: true, address: true },
-                            }
-                        }
+                            },
+                        },
                     },
-                }
+                },
             });
 
-            baseResponse.data = newActivity;
-            baseResponse.message = 'Actividad creada correctamente';
-            return baseResponse;
+            return ok(newActivity, 'Actividad creada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async updateActivity(id: number, activity: ActivityDto) {
+    async updateActivity(
+        id: number,
+        activity: ActivityDto,
+        user: UserTokenDecode,
+    ) {
+        await this.assertActivityInScope(id, user);
+        await this.assertDojosInScope(activity.dojoIds, user);
+
         const today = new Date();
         const minDate = new Date();
         minDate.setDate(today.getDate() + 7);
 
         if (activity.date < minDate) {
-            badResponse.message = 'La fecha debe ser al menos 7 días después de hoy';
-            return badResponse;
+            throw new BadRequestException(
+                'La fecha debe ser al menos 7 días después de hoy',
+            );
         }
 
         try {
@@ -190,15 +371,19 @@ export class ActivitiesService {
                     description: activity.description,
                     latitude: activity.latitude,
                     longitude: activity.longitude,
-                }
+                },
             });
 
-
-            await this.prismaService.activityDojos.deleteMany({ where: { activityId: id } });
+            await this.prismaService.activityDojos.deleteMany({
+                where: { activityId: id },
+            });
 
             if (activity.dojoIds.length) {
                 await this.prismaService.activityDojos.createMany({
-                    data: activity.dojoIds.map(dojoId => ({ dojoId, activityId: id })),
+                    data: activity.dojoIds.map((dojoId) => ({
+                        dojoId,
+                        activityId: id,
+                    })),
                     skipDuplicates: true,
                 });
             }
@@ -210,103 +395,164 @@ export class ActivitiesService {
                         select: {
                             dojo: {
                                 select: { id: true, dojo: true, address: true },
-                            }
-                        }
+                            },
+                        },
                     },
-                }
+                },
             });
 
-            baseResponse.data = updated;
-            baseResponse.message = 'Actividad actualizada correctamente';
-            return baseResponse;
+            return ok(updated, 'Actividad actualizada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
     async deleteActivity(id: number, user: UserTokenDecode) {
         try {
-            const findActivity = await this.prismaService.activities.findUnique({ where: { id } });
+            const findActivity = await this.prismaService.activities.findUnique(
+                { where: { id } },
+            );
 
             if (!findActivity) {
-                badResponse.message = 'Actividad no encontrada';
-                return badResponse;
+                throw new NotFoundException('Actividad no encontrada');
             }
 
             if (!resolveTokenRoleNames(user).includes('Administrador')) {
-                badResponse.message = 'No tienes permisos para eliminar esta actividad';
-                return badResponse;
+                throw new ForbiddenException(
+                    'No tienes permisos para eliminar esta actividad',
+                );
             }
 
             await this.prismaService.activities.update({
                 where: { id },
                 data: {
                     deleted: true,
-                }
+                },
             });
 
-            baseResponse.message = 'Actividad eliminada correctamente';
-            return baseResponse;
+            return ok(null, 'Actividad eliminada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
     async getActivityAttendance(activityId: number) {
         try {
-            const attendance = await this.prismaService.activityAttendance.findMany({
-                where: { activityId },
-                include: {
-                    user: {
-                        select: {
-                            id: true,
-                            name: true,
-                            lastName: true,
-                            identification: true,
-                        }
-                    }
-                }
-            });
+            const attendance =
+                await this.prismaService.activityAttendance.findMany({
+                    where: { activityId },
+                    include: {
+                        user: {
+                            select: {
+                                id: true,
+                                name: true,
+                                lastName: true,
+                                identification: true,
+                            },
+                        },
+                    },
+                });
             return attendance;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async markActivityAttendance(data: MarkActivityAttendanceDto) {
+    async markActivityAttendance(
+        data: MarkActivityAttendanceDto,
+        user: UserTokenDecode,
+    ) {
+        if (!data.userIds.length) {
+            throw new BadRequestException('Debe enviar al menos un usuario');
+        }
+
+        await this.assertActivityInScope(data.activityId, user);
+
+        const activity = await this.prismaService.activities.findUnique({
+            where: { id: data.activityId },
+            select: { id: true, deleted: true },
+        });
+
+        if (!activity || activity.deleted) {
+            throw new NotFoundException('Actividad no encontrada');
+        }
+
+        const uniqueUserIds = [...new Set(data.userIds)];
+        await this.assertUsersInScope(uniqueUserIds, user);
+        const validUsers = await this.prismaService.users.count({
+            where: {
+                id: { in: uniqueUserIds },
+                active: true,
+                deleted: false,
+            },
+        });
+
+        if (validUsers !== uniqueUserIds.length) {
+            throw new BadRequestException(
+                'Uno o más usuarios no existen o están inactivos',
+            );
+        }
+
         try {
-            const records = data.userIds.map(userId => ({
+            const records = uniqueUserIds.map((userId) => ({
                 activityId: data.activityId,
                 userId,
             }));
 
-            const result = await this.prismaService.activityAttendance.createMany({
-                data: records,
-                skipDuplicates: true,
-            });
+            const result =
+                await this.prismaService.activityAttendance.createMany({
+                    data: records,
+                    skipDuplicates: true,
+                });
 
-            baseResponse.data = result;
-            baseResponse.message = 'Asistencia registrada correctamente';
-            return baseResponse;
+            return ok(result, 'Asistencia registrada correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al registrar la asistencia',
+            );
         }
     }
 
     //Historial de exámenes
-    async getExams(activityId?: number, userId?: number, martialArtId?: number) {
+    async getExams(
+        user: UserTokenDecode,
+        activityId?: number,
+        userId?: number,
+        martialArtId?: number,
+    ) {
         const where: any = {};
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
 
         if (activityId) where.activityId = activityId;
         if (userId) where.userId = userId;
+
+        if (!this.isManager(user)) {
+            where.userId = user.id;
+        } else if (allowedDojoIds !== null) {
+            where.user = { dojoId: { in: allowedDojoIds } };
+        }
         if (martialArtId) where.martialArtId = martialArtId;
 
         try {
@@ -318,112 +564,147 @@ export class ActivitiesService {
                             id: true,
                             name: true,
                             description: true,
-                            date: true
-                        }
+                            date: true,
+                        },
                     },
                     user: {
                         select: {
                             id: true,
                             name: true,
                             lastName: true,
-                        }
+                        },
                     },
                     ranks: {
                         include: {
                             martialArt: true,
-                        }
+                        },
                     },
                     previousRank: {
                         include: {
                             martialArt: true,
-                        }
+                        },
                     },
                 },
                 orderBy: { createdAt: 'desc' },
             });
             return exams;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async saveExam(exam: ExamStudentsDto) {
+    async saveExam(exam: ExamStudentsDto, user: UserTokenDecode) {
+        await this.assertUsersInScope(
+            exam.exams.map((item) => item.userId),
+            user,
+        );
+
         try {
-            const examPairs = exam.exams.map(item => ({
+            const examPairs = exam.exams.map((item) => ({
                 userId: item.userId,
                 martialArtId: item.martialArtId,
             }));
             const examStatusByPair = new Map(
-                exam.exams.map(item => [
+                exam.exams.map((item) => [
                     `${item.userId}-${item.martialArtId}`,
                     item.status,
                 ]),
             );
 
-            const getUsersApplied = await this.prismaService.appliedStudents.findMany({
-                where: {
-                    OR: examPairs,
-                    authorized: true,
-                },
-                orderBy: { createdAt: 'desc' },
-            });
+            const getUsersApplied =
+                await this.prismaService.appliedStudents.findMany({
+                    where: {
+                        OR: examPairs,
+                        authorized: true,
+                    },
+                    orderBy: { createdAt: 'desc' },
+                });
 
-            const unauthorizedPairs = examPairs.filter(pair =>
-                !getUsersApplied.some(a => a.userId === pair.userId && a.martialArtId === pair.martialArtId)
+            const unauthorizedPairs = examPairs.filter(
+                (pair) =>
+                    !getUsersApplied.some(
+                        (a) =>
+                            a.userId === pair.userId &&
+                            a.martialArtId === pair.martialArtId,
+                    ),
             );
 
             if (unauthorizedPairs.length > 0) {
-                badResponse.message = 'Algunos estudiantes no tienen postulaciones autorizadas. Deben ser aprobadas por un Líder Maestro primero.';
-                return badResponse;
+                throw new BadRequestException(
+                    'Algunos estudiantes no tienen postulaciones autorizadas. Deben ser aprobadas por un Líder Maestro primero.',
+                );
             }
-            const currentUserRanks = await this.prismaService.userRanks.findMany({
-                where: {
-                    OR: examPairs,
-                },
-                select: {
-                    userId: true,
-                    martialArtId: true,
-                    currentRankId: true,
-                }
-            });
+            const currentUserRanks =
+                await this.prismaService.userRanks.findMany({
+                    where: {
+                        OR: examPairs,
+                    },
+                    select: {
+                        userId: true,
+                        martialArtId: true,
+                        currentRankId: true,
+                    },
+                });
             const currentRankByPair = new Map(
-                currentUserRanks.map(item => [
+                currentUserRanks.map((item) => [
                     `${item.userId}-${item.martialArtId}`,
                     item.currentRankId,
                 ]),
             );
             const missingPreviousRank = getUsersApplied.find(
-                item => !currentRankByPair.has(`${item.userId}-${item.martialArtId}`),
+                (item) =>
+                    !currentRankByPair.has(
+                        `${item.userId}-${item.martialArtId}`,
+                    ),
             );
 
             if (missingPreviousRank) {
-                badResponse.message = 'No se encontro el rango actual del usuario para registrar el examen.';
-                return badResponse;
+                throw new BadRequestException(
+                    'No se encontro el rango actual del usuario para registrar el examen.',
+                );
             }
 
             const penalizedUntilDate = new Date();
-            penalizedUntilDate.setFullYear(penalizedUntilDate.getFullYear() + 1);
+            penalizedUntilDate.setFullYear(
+                penalizedUntilDate.getFullYear() + 1,
+            );
 
             await this.prismaService.$transaction([
                 this.prismaService.exams.createMany({
-                    data: getUsersApplied.map(item => ({
+                    data: getUsersApplied.map((item) => ({
                         martialArtId: item.martialArtId,
                         userId: item.userId,
-                        previousRankId: currentRankByPair.get(`${item.userId}-${item.martialArtId}`)!,
+                        previousRankId: currentRankByPair.get(
+                            `${item.userId}-${item.martialArtId}`,
+                        )!,
                         ranksId: item.ranksId,
                         activityId: item.activityId,
-                        status: examStatusByPair.get(`${item.userId}-${item.martialArtId}`) || 'Pendiente',
-                    }))
+                        status:
+                            examStatusByPair.get(
+                                `${item.userId}-${item.martialArtId}`,
+                            ) || 'Pendiente',
+                    })),
                 }),
                 ...getUsersApplied
-                    .filter(item => {
-                        const status = examStatusByPair.get(`${item.userId}-${item.martialArtId}`);
-                        return status === 'Aprobado' || status === 'AprobadoConPenalizacion';
+                    .filter((item) => {
+                        const status = examStatusByPair.get(
+                            `${item.userId}-${item.martialArtId}`,
+                        );
+                        return (
+                            status === 'Aprobado' ||
+                            status === 'AprobadoConPenalizacion'
+                        );
                     })
-                    .map(item => {
-                        const status = examStatusByPair.get(`${item.userId}-${item.martialArtId}`);
+                    .map((item) => {
+                        const status = examStatusByPair.get(
+                            `${item.userId}-${item.martialArtId}`,
+                        );
                         const updateData: any = { currentRankId: item.ranksId };
                         if (status === 'AprobadoConPenalizacion') {
                             updateData.penalizedUntil = penalizedUntilDate;
@@ -433,7 +714,7 @@ export class ActivitiesService {
                                 userId_martialArtId: {
                                     userId: item.userId,
                                     martialArtId: item.martialArtId,
-                                }
+                                },
                             },
                             data: updateData,
                         });
@@ -441,32 +722,40 @@ export class ActivitiesService {
                 this.prismaService.appliedStudents.deleteMany({
                     where: {
                         OR: examPairs,
-                    }
+                    },
                 }),
             ]);
 
-            baseResponse.data = null;
-            baseResponse.message = 'Resultado de Examen guardado correctamente';
-            return baseResponse;
+            return ok(null, 'Resultado de Examen guardado correctamente');
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async getAppliedStudents(activityId?: number, userId?: number, martialArtId?: number) {
+    async getAppliedStudents(
+        user: UserTokenDecode,
+        activityId?: number,
+        userId?: number,
+        martialArtId?: number,
+    ) {
         const where: any = {};
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
 
         if (activityId) where.activityId = activityId;
         if (userId) where.userId = userId;
         if (martialArtId) where.martialArtId = martialArtId;
 
-        const getCurrentRanksUsers = await this.prismaService.userRanks.findMany({
-            include: {
-                rank: true
-            }
-        });
+        if (!this.isManager(user)) {
+            where.userId = user.id;
+        } else if (allowedDojoIds !== null) {
+            where.user = { dojoId: { in: allowedDojoIds } };
+        }
 
         try {
             const applied = await this.prismaService.appliedStudents.findMany({
@@ -477,35 +766,82 @@ export class ActivitiesService {
                             id: true,
                             name: true,
                             description: true,
-                            date: true
-                        }
+                            date: true,
+                        },
                     },
                     user: {
                         select: {
                             id: true,
                             name: true,
                             lastName: true,
-                        }
+                        },
                     },
                     ranks: true,
-                }
-            }).then(results => results.map(item => ({
-                ...item,
-                currentRank: getCurrentRanksUsers.find(r => r.userId === item.userId && r.martialArtId === item.martialArtId)?.rank || null
-            })).sort((a, b) => (a.authorized === b.authorized ? 0 : a.authorized ? 1 : -1)));
-            return applied;
+                },
+            });
+
+            const pairs = [
+                ...new Map(
+                    applied.map((item) => [
+                        `${item.userId}-${item.martialArtId}`,
+                        {
+                            userId: item.userId,
+                            martialArtId: item.martialArtId,
+                        },
+                    ]),
+                ).values(),
+            ];
+
+            const currentRanks = pairs.length
+                ? await this.prismaService.userRanks.findMany({
+                      where: { OR: pairs },
+                      select: {
+                          userId: true,
+                          martialArtId: true,
+                          rank: true,
+                      },
+                  })
+                : [];
+
+            const currentRankByPair = new Map(
+                currentRanks.map((item) => [
+                    `${item.userId}-${item.martialArtId}`,
+                    item.rank,
+                ]),
+            );
+
+            return applied
+                .map((item) => ({
+                    ...item,
+                    currentRank:
+                        currentRankByPair.get(
+                            `${item.userId}-${item.martialArtId}`,
+                        ) ?? null,
+                }))
+                .sort((a, b) =>
+                    a.authorized === b.authorized ? 0 : a.authorized ? 1 : -1,
+                );
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener las postulaciones',
+            );
         }
     }
 
-    async getAppliedStudentSuggestion({ dojoId, user }: { dojoId?: number, user: UserTokenDecode }) {
+    async getAppliedStudentSuggestion({
+        dojoId,
+        user,
+    }: {
+        dojoId?: number;
+        user: UserTokenDecode;
+    }) {
         try {
-
             const where: any = {
-                deleted: false
+                deleted: false,
             };
 
             const roleNames = resolveTokenRoleNames(user);
@@ -516,9 +852,11 @@ export class ActivitiesService {
             } else if (isLiderMaestro) {
                 const children = await this.prismaService.dojos.findMany({
                     where: { parentDojoId: user.dojoId },
-                    select: { id: true }
+                    select: { id: true },
                 });
-                where.dojoId = { in: [user.dojoId, ...children.map(d => d.id)] };
+                where.dojoId = {
+                    in: [user.dojoId, ...children.map((d) => d.id)],
+                };
             } else {
                 where.dojoId = user.dojoId;
             }
@@ -545,23 +883,29 @@ export class ActivitiesService {
                                         select: {
                                             id: true,
                                             martialArt: true,
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
             });
 
             if (!students.length) {
                 return [];
             }
 
-            const userIds = students.map(item => item.id);
-            const martialArtIds = [...new Set(
-                students.flatMap(item => item.dojo.dojoMartialArts.map(dojoMartialArt => dojoMartialArt.martialArtId)),
-            )];
+            const userIds = students.map((item) => item.id);
+            const martialArtIds = [
+                ...new Set(
+                    students.flatMap((item) =>
+                        item.dojo.dojoMartialArts.map(
+                            (dojoMartialArt) => dojoMartialArt.martialArtId,
+                        ),
+                    ),
+                ),
+            ];
             const exams = await this.prismaService.exams.findMany({
                 where: {
                     userId: { in: userIds },
@@ -575,7 +919,7 @@ export class ActivitiesService {
                     activity: {
                         select: {
                             date: true,
-                        }
+                        },
                     },
                 },
                 orderBy: { activity: { date: 'desc' } },
@@ -604,7 +948,7 @@ export class ActivitiesService {
                     userId: true,
                     martialArtId: true,
                     penalizedUntil: true,
-                }
+                },
             });
 
             const penalizedByUserAndMartialArt = new Map<string, Date | null>();
@@ -613,7 +957,10 @@ export class ActivitiesService {
                 penalizedByUserAndMartialArt.set(key, ur.penalizedUntil);
             }
 
-            const lastExamByUserAndMartialArt = new Map<string, { date: Date; ranksId: number }>();
+            const lastExamByUserAndMartialArt = new Map<
+                string,
+                { date: Date; ranksId: number }
+            >();
             for (const exam of exams) {
                 const key = `${exam.userId}-${exam.martialArtId}`;
                 if (!lastExamByUserAndMartialArt.has(key)) {
@@ -623,42 +970,61 @@ export class ActivitiesService {
                     });
                 }
             }
-            const firstRankByMartialArt = new Map<number, typeof ranks[number]>();
+            const firstRankByMartialArt = new Map<
+                number,
+                (typeof ranks)[number]
+            >();
             for (const rank of ranks) {
                 if (!firstRankByMartialArt.has(rank.martialArtId)) {
                     firstRankByMartialArt.set(rank.martialArtId, rank);
                 }
             }
-            const rankById = new Map(ranks.map(rank => [rank.id, rank]));
+            const rankById = new Map(ranks.map((rank) => [rank.id, rank]));
 
-            const studentsSuggestion = students.map(student => {
-                const ageUser = Math.floor((now.getTime() - student.birthday.getTime()) / (1000 * 60 * 60 * 24 * 365.25));
-                const suggestedByMartialArt = student.dojo.dojoMartialArts.map(item => {
-                    const key = `${student.id}-${item.martialArtId}`;
-                    const lastApprovedExam = lastExamByUserAndMartialArt.get(key) || null;
-                    const lastExamDate = lastApprovedExam?.date || null;
-                    const hasEnoughEnrollmentTime = student.enrollmentDate <= minDate;
-                    const hasEnoughTimeFromLastExam = !lastExamDate || lastExamDate <= minDate;
+            const studentsSuggestion = students.map((student) => {
+                const ageUser = Math.floor(
+                    (now.getTime() - student.birthday.getTime()) /
+                        (1000 * 60 * 60 * 24 * 365.25),
+                );
+                const suggestedByMartialArt = student.dojo.dojoMartialArts.map(
+                    (item) => {
+                        const key = `${student.id}-${item.martialArtId}`;
+                        const lastApprovedExam =
+                            lastExamByUserAndMartialArt.get(key) || null;
+                        const lastExamDate = lastApprovedExam?.date || null;
+                        const hasEnoughEnrollmentTime =
+                            student.enrollmentDate <= minDate;
+                        const hasEnoughTimeFromLastExam =
+                            !lastExamDate || lastExamDate <= minDate;
 
-                    const penalizedUntil = penalizedByUserAndMartialArt.get(key) || null;
-                    const isPenalized = penalizedUntil && penalizedUntil > now;
+                        const penalizedUntil =
+                            penalizedByUserAndMartialArt.get(key) || null;
+                        const isPenalized =
+                            penalizedUntil && penalizedUntil > now;
 
-                    const rankInitial = ageUser > 12 ? 2 : 1;
-                    const firstRank = firstRankByMartialArt.get(item.martialArtId);
-                    const postulationRankId = lastApprovedExam
-                        ? lastApprovedExam.ranksId + 1
-                        : (Number(firstRank?.id) + rankInitial) || 1;
-                    const postulationRank = rankById.get(postulationRankId) || null;
+                        const rankInitial = ageUser > 12 ? 2 : 1;
+                        const firstRank = firstRankByMartialArt.get(
+                            item.martialArtId,
+                        );
+                        const postulationRankId = lastApprovedExam
+                            ? lastApprovedExam.ranksId + 1
+                            : Number(firstRank?.id) + rankInitial || 1;
+                        const postulationRank =
+                            rankById.get(postulationRankId) || null;
 
-                    return {
-                        martialArtId: item.martialArt.id,
-                        martialArt: item.martialArt.martialArt,
-                        lastExamDate,
-                        postulationRank,
-                        penalizedUntil: penalizedUntil || null,
-                        suggested: hasEnoughEnrollmentTime && hasEnoughTimeFromLastExam && !isPenalized,
-                    };
-                });
+                        return {
+                            martialArtId: item.martialArt.id,
+                            martialArt: item.martialArt.martialArt,
+                            lastExamDate,
+                            postulationRank,
+                            penalizedUntil: penalizedUntil || null,
+                            suggested:
+                                hasEnoughEnrollmentTime &&
+                                hasEnoughTimeFromLastExam &&
+                                !isPenalized,
+                        };
+                    },
+                );
 
                 const parseStudent = {
                     id: student.id,
@@ -667,28 +1033,38 @@ export class ActivitiesService {
                     enrollmentDate: student.enrollmentDate,
                     identification: student.identification,
                     birthday: student.birthday,
-                }
+                };
 
                 return {
                     ...parseStudent,
                     suggestedByMartialArt,
-                    suggested: suggestedByMartialArt.some(item => item.suggested),
+                    suggested: suggestedByMartialArt.some(
+                        (item) => item.suggested,
+                    ),
                 };
             });
 
             return studentsSuggestion;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async createAppliedStudent(data: AppliedManyStudentsDto, currentUser: UserTokenDecode) {
+    async createAppliedStudent(
+        data: AppliedManyStudentsDto,
+        currentUser: UserTokenDecode,
+    ) {
         try {
             if (!data.appliedStudents?.length) {
-                badResponse.message = 'Debe enviar al menos un estudiante para postular.';
-                return badResponse;
+                throw new BadRequestException(
+                    'Debe enviar al menos un estudiante para postular.',
+                );
             }
 
             const now = new Date();
@@ -705,9 +1081,12 @@ export class ActivitiesService {
             } else if (isLiderMaestro) {
                 const children = await this.prismaService.dojos.findMany({
                     where: { parentDojoId: currentUser.dojoId },
-                    select: { id: true }
+                    select: { id: true },
                 });
-                allowedDojoIds = [currentUser.dojoId, ...children.map(d => d.id)];
+                allowedDojoIds = [
+                    currentUser.dojoId,
+                    ...children.map((d) => d.id),
+                ];
             }
 
             const preparedApplications: Array<{
@@ -720,43 +1099,58 @@ export class ActivitiesService {
             }> = [];
 
             for (const item of data.appliedStudents) {
-                const findUser = await this.prismaService.users.findUnique({ where: { id: item.userId } });
+                const findUser = await this.prismaService.users.findUnique({
+                    where: { id: item.userId },
+                });
 
                 if (!findUser) {
-                    badResponse.message = `Usuario con id ${item.userId} no encontrado.`;
-                    return badResponse;
+                    throw new NotFoundException(
+                        `Usuario con id ${item.userId} no encontrado.`,
+                    );
                 }
 
                 if (!isAdmin && !allowedDojoIds.includes(findUser.dojoId)) {
-                    badResponse.message = `No tienes permiso para postular al usuario ${findUser.name} ${findUser.lastName}`;
-                    return badResponse;
+                    throw new ForbiddenException(
+                        `No tienes permiso para postular al usuario ${findUser.name} ${findUser.lastName}`,
+                    );
                 }
 
-                const minDate = item.exceptionMonths && canUseExceptions
-                    ? new Date(now.getFullYear(), now.getMonth() - 6, now.getDate())
-                    : defaultMinDate;
+                const minDate =
+                    item.exceptionMonths && canUseExceptions
+                        ? new Date(
+                              now.getFullYear(),
+                              now.getMonth() - 6,
+                              now.getDate(),
+                          )
+                        : defaultMinDate;
 
-                const ageUser = Math.floor((now.getTime() - findUser.birthday.getTime()) / (1000 * 60 * 60 * 24 * 365.25));
+                const ageUser = Math.floor(
+                    (now.getTime() - findUser.birthday.getTime()) /
+                        (1000 * 60 * 60 * 24 * 365.25),
+                );
                 const validateEnrollment = findUser.enrollmentDate > minDate;
 
                 if (validateEnrollment) {
-                    badResponse.message = 'El usuario debe tener al menos 8 meses de inscripción en la escuela para ser postulado.';
-                    return badResponse;
+                    throw new BadRequestException(
+                        'El usuario debe tener al menos 8 meses de inscripción en la escuela para ser postulado.',
+                    );
                 }
 
                 if (ageUser < 5) {
-                    badResponse.message = 'El usuario debe tener al menos 5 años para ser postulado.';
-                    return badResponse;
+                    throw new BadRequestException(
+                        'El usuario debe tener al menos 5 años para ser postulado.',
+                    );
                 }
 
                 //Buscar su ultima postulacion en el arte marcial
-                const findLastApplication = await this.prismaService.appliedStudents.findFirst({
-                    where: {
-                        userId: item.userId,
-                        martialArtId: item.martialArtId,
-                    },
-                    orderBy: { createdAt: 'desc' },
-                });
+                const findLastApplication =
+                    await this.prismaService.appliedStudents.findFirst({
+                        where: {
+                            userId: item.userId,
+                            martialArtId: item.martialArtId,
+                        },
+                        orderBy: { createdAt: 'desc' },
+                    });
 
                 //Buscar su ultimo examen aprobado en el arte marcial
                 const findLastExam = await this.prismaService.exams.findFirst({
@@ -769,21 +1163,27 @@ export class ActivitiesService {
                 });
 
                 //En caso de que no existan examenes, se busca el rango inicial segun el arte marcial
-                const findFistRankPostulation = await this.prismaService.ranks.findFirst({
-                    where: {
-                        martialArtId: item.martialArtId,
-                    },
-                    orderBy: { id: 'asc' },
-                });
+                const findFistRankPostulation =
+                    await this.prismaService.ranks.findFirst({
+                        where: {
+                            martialArtId: item.martialArtId,
+                        },
+                        orderBy: { id: 'asc' },
+                    });
 
                 if (findLastExam && findLastExam.createdAt > minDate) {
-                    badResponse.message = 'Para poder postular a esta actividad, deben haber pasado al menos 8 meses desde el último examen en esta arte marcial.';
-                    return badResponse;
+                    throw new BadRequestException(
+                        'Para poder postular a esta actividad, deben haber pasado al menos 8 meses desde el último examen en esta arte marcial.',
+                    );
                 }
 
-                if (findLastApplication && findLastApplication.createdAt > minDate) {
-                    badResponse.message = 'Ya existe una postulación reciente para este usuario y arte marcial. Por favor espera antes de postular nuevamente.';
-                    return badResponse;
+                if (
+                    findLastApplication &&
+                    findLastApplication.createdAt > minDate
+                ) {
+                    throw new BadRequestException(
+                        'Ya existe una postulación reciente para este usuario y arte marcial. Por favor espera antes de postular nuevamente.',
+                    );
                 }
 
                 //Calcular rankId: si customRankId es proporcionado y el usuario tiene permisos, usarlo
@@ -794,7 +1194,10 @@ export class ActivitiesService {
                     //Si es mayor a 12 años, el rango inicial es 2 (Cinturón Blanco Raya Amarillo), si es menor o igual a 12 años, el rango inicial es 1 (Blanco Punta Amarillo)
                     const rankInitial = ageUser > 12 ? 2 : 1;
                     //En caso de tener un examen registrado, se asigna al siguiente rango, de lo contrario, se asigna el rango inicial del arte marcial segun la edad del usuario
-                    rankId = findLastExam ? findLastExam.ranksId + 1 : (Number(findFistRankPostulation?.id) + rankInitial) || 1;
+                    rankId = findLastExam
+                        ? findLastExam.ranksId + 1
+                        : Number(findFistRankPostulation?.id) + rankInitial ||
+                          1;
                 }
 
                 preparedApplications.push({
@@ -802,15 +1205,20 @@ export class ActivitiesService {
                     userId: item.userId,
                     martialArtId: item.martialArtId,
                     rankId,
-                    exceptionMonths: !!(item.exceptionMonths && canUseExceptions),
-                    customRankId: item.customRankId && canUseExceptions ? item.customRankId : null,
+                    exceptionMonths: !!(
+                        item.exceptionMonths && canUseExceptions
+                    ),
+                    customRankId:
+                        item.customRankId && canUseExceptions
+                            ? item.customRankId
+                            : null,
                 });
             }
 
             const canAuthorize = isAdmin || isLiderMaestro;
 
             const createdStudents = await this.prismaService.$transaction(
-                preparedApplications.map(item =>
+                preparedApplications.map((item) =>
                     this.prismaService.appliedStudents.create({
                         data: {
                             activityId: item.activityId,
@@ -831,33 +1239,45 @@ export class ActivitiesService {
                                     id: true,
                                     name: true,
                                     lastName: true,
-                                }
+                                },
                             },
                             ranks: {
                                 include: {
                                     martialArt: true,
-                                }
+                                },
                             },
-                        }
-                    })
-                )
+                        },
+                    }),
+                ),
             );
 
             if (createdStudents.length === 1) {
                 const created = createdStudents[0];
-                baseResponse.data = created;
-                baseResponse.message = `Estudiante ${created.user.name} ${created.user.lastName} postulado correctamente para el examen de ${created.ranks.martialArt.martialArt} a Cinturón ${created.ranks.belt} ${created.ranks.code}${created.ranks.rank_name ? ` (${created.ranks.rank_name})` : ''}`;
-                return baseResponse;
+                return ok(
+                    created,
+                    `Estudiante ${created.user.name} ${created.user.lastName} postulado correctamente para el examen de ${created.ranks.martialArt.martialArt} a Cinturón ${created.ranks.belt} ${created.ranks.code}${created.ranks.rank_name ? ` (${created.ranks.rank_name})` : ''}`,
+                );
             }
 
-            const martialArts = [...new Set(createdStudents.map(item => item.ranks.martialArt.martialArt))];
-            baseResponse.data = createdStudents;
-            baseResponse.message = `Estudiantes aplicados correctamente para examenes de ${martialArts.join(' y ')}`;
-            return baseResponse;
+            const martialArts = [
+                ...new Set(
+                    createdStudents.map(
+                        (item) => item.ranks.martialArt.martialArt,
+                    ),
+                ),
+            ];
+            return ok(
+                createdStudents,
+                `Estudiantes aplicados correctamente para examenes de ${martialArts.join(' y ')}`,
+            );
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
@@ -868,20 +1288,23 @@ export class ActivitiesService {
             const isLiderMaestro = roleNames.includes('Líder Maestro');
 
             if (!isAdmin && !isLiderMaestro) {
-                badResponse.message = 'No tienes permisos para ver postulaciones pendientes';
-                return badResponse;
+                throw new ForbiddenException(
+                    'No tienes permisos para ver postulaciones pendientes',
+                );
             }
 
             let dojoIds: number[] = [];
             if (isAdmin) {
-                const dojos = await this.prismaService.dojos.findMany({ select: { id: true } });
-                dojoIds = dojos.map(d => d.id);
+                const dojos = await this.prismaService.dojos.findMany({
+                    select: { id: true },
+                });
+                dojoIds = dojos.map((d) => d.id);
             } else {
                 const children = await this.prismaService.dojos.findMany({
                     where: { parentDojoId: user.dojoId },
-                    select: { id: true }
+                    select: { id: true },
                 });
-                dojoIds = [user.dojoId, ...children.map(d => d.id)];
+                dojoIds = [user.dojoId, ...children.map((d) => d.id)];
             }
 
             const pending = await this.prismaService.appliedStudents.findMany({
@@ -889,107 +1312,122 @@ export class ActivitiesService {
                     authorized: false,
                     rejectionReason: null,
                     user: {
-                        dojoId: { in: dojoIds }
-                    }
+                        dojoId: { in: dojoIds },
+                    },
                 },
                 include: {
                     activity: {
-                        select: { id: true, name: true, date: true }
+                        select: { id: true, name: true, date: true },
                     },
                     user: {
-                        select: { id: true, name: true, lastName: true, dojoId: true }
+                        select: {
+                            id: true,
+                            name: true,
+                            lastName: true,
+                            dojoId: true,
+                        },
                     },
                     martialArt: {
-                        select: { id: true, martialArt: true }
+                        select: { id: true, martialArt: true },
                     },
                     ranks: {
-                        select: { id: true, code: true, belt: true }
-                    }
+                        select: { id: true, code: true, belt: true },
+                    },
                 },
-                orderBy: { createdAt: 'desc' }
+                orderBy: { createdAt: 'desc' },
             });
 
             return pending;
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    async authorizeAppliedStudents(data: AuthorizeAppliedDto, user: UserTokenDecode) {
+    async authorizeAppliedStudents(
+        data: AuthorizeAppliedDto,
+        user: UserTokenDecode,
+    ) {
         try {
             const roleNames = resolveTokenRoleNames(user);
-            const canAuthorize = roleNames.includes('Administrador') || roleNames.includes('Líder Maestro');
+            const canAuthorize =
+                roleNames.includes('Administrador') ||
+                roleNames.includes('Líder Maestro');
             if (!canAuthorize) {
-                badResponse.message = 'No tienes permisos para autorizar postulaciones';
-                return badResponse;
+                throw new ForbiddenException(
+                    'No tienes permisos para autorizar postulaciones',
+                );
             }
+
+            await this.assertApplicationsInScope(data.ids, user);
 
             await this.prismaService.appliedStudents.updateMany({
                 where: { id: { in: data.ids } },
-                data: { authorized: true }
+                data: { authorized: true },
             });
 
-            baseResponse.data = { authorizedIds: data.ids };
-            baseResponse.message = `${data.ids.length} postulaciones autorizadas correctamente`;
-            return baseResponse;
+            return ok(
+                { authorizedIds: data.ids },
+                `${data.ids.length} postulaciones autorizadas correctamente`,
+            );
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
-        }
-    }
-
-    async rejectAppliedStudents(data: AuthorizeAppliedDto, user: UserTokenDecode) {
-        try {
-            const roleNames = resolveTokenRoleNames(user);
-            const canReject = roleNames.includes('Administrador') || roleNames.includes('Líder Maestro');
-            if (!canReject) {
-                badResponse.message = 'No tienes permisos para rechazar postulaciones';
-                return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
             }
 
-            const updated = await this.prismaService.appliedStudents.updateMany({
-                where: { id: { in: data.ids } },
-                data: {
-                    authorized: false,
-                    rejectionReason: data.reason || '',
-                    rejectedAt: new Date(),
-                }
-            });
-
-            baseResponse.data = { rejectedCount: updated.count };
-            baseResponse.message = `${updated.count} postulaciones rechazadas correctamente`;
-            return baseResponse;
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            badResponse.message = message;
-            return badResponse;
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
         }
     }
 
-    // async updateAppliedStudent(id: number, data: AppliedStudentDto) {
-    //     try {
-    //         const updated = await this.prismaService.appliedStudents.update({
-    //             where: { id },
-    //             data: {
-    //                 activityId: data.activityId,
-    //                 userId: data.userId,
-    //                 martialArtId: data.martialArtId,
-    //                 ranksId: data.ranksId,
-    //             }
-    //         });
+    async rejectAppliedStudents(
+        data: AuthorizeAppliedDto,
+        user: UserTokenDecode,
+    ) {
+        try {
+            const roleNames = resolveTokenRoleNames(user);
+            const canReject =
+                roleNames.includes('Administrador') ||
+                roleNames.includes('Líder Maestro');
+            if (!canReject) {
+                throw new ForbiddenException(
+                    'No tienes permisos para rechazar postulaciones',
+                );
+            }
 
-    //         baseResponse.data = updated;
-    //         baseResponse.message = 'Postulación actualizada correctamente';
-    //         return baseResponse;
-    //     } catch (error) {
-    //         const message = error instanceof Error ? error.message : String(error);
-    //         badResponse.message = message;
-    //         return badResponse;
-    //     }
-    // }
+            await this.assertApplicationsInScope(data.ids, user);
+
+            const updated = await this.prismaService.appliedStudents.updateMany(
+                {
+                    where: { id: { in: data.ids } },
+                    data: {
+                        authorized: false,
+                        rejectionReason: data.reason || '',
+                        rejectedAt: new Date(),
+                    },
+                },
+            );
+
+            return ok(
+                { rejectedCount: updated.count },
+                `${updated.count} postulaciones rechazadas correctamente`,
+            );
+        } catch (error) {
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error interno al procesar la solicitud',
+            );
+        }
+    }
 
     // Images
     async getActivityImages(activityId: number) {
@@ -1000,34 +1438,82 @@ export class ActivitiesService {
             });
             return images;
         } catch (error) {
-            badResponse.message = 'Error al obtener las imágenes de la actividad';
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al obtener las imágenes de la actividad',
+            );
         }
     }
 
-    async addActivityImages(data: ActivityImagesDto) {
+    async addActivityImages(data: ActivityImagesDto, user: UserTokenDecode) {
+        await this.assertActivityInScope(data.activityId, user);
+
         try {
-            const created = await this.prismaService.activitiesImages.createMany({
-                data: data.urls.map(url => ({ activityId: data.activityId, url })),
-                skipDuplicates: true,
-            });
-            baseResponse.data = created;
-            baseResponse.message = 'Imágenes agregadas correctamente';
-            return baseResponse;
+            const created =
+                await this.prismaService.activitiesImages.createMany({
+                    data: data.urls.map((url) => ({
+                        activityId: data.activityId,
+                        url,
+                    })),
+                    skipDuplicates: true,
+                });
+            return ok(created, 'Imágenes agregadas correctamente');
         } catch (error) {
-            badResponse.message = 'Error al agregar las imágenes de la actividad';
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al agregar las imágenes de la actividad',
+            );
         }
     }
 
-    async deleteActivityImage(id: number) {
+    async deleteActivityImage(id: number, user: UserTokenDecode) {
+        const image = await this.prismaService.activitiesImages.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                activity: {
+                    select: {
+                        deleted: true,
+                        ActivityDojos: { select: { dojoId: true } },
+                    },
+                },
+            },
+        });
+
+        if (!image || image.activity.deleted) {
+            throw new NotFoundException('Imagen no encontrada');
+        }
+
+        const allowedDojoIds = await this.getAllowedDojoIds(user);
+
+        if (
+            allowedDojoIds !== null &&
+            !image.activity.ActivityDojos.some((activityDojo) =>
+                allowedDojoIds.includes(activityDojo.dojoId),
+            )
+        ) {
+            throw new ForbiddenException(
+                'No puedes administrar imágenes de otro dojo',
+            );
+        }
+
         try {
             await this.prismaService.activitiesImages.delete({ where: { id } });
-            baseResponse.message = 'Imagen eliminada correctamente';
-            return baseResponse;
+            return ok(null, 'Imagen eliminada correctamente');
         } catch (error) {
-            badResponse.message = 'Error al eliminar la imagen de la actividad';
-            return badResponse;
+            if (error instanceof HttpException) {
+                throw error;
+            }
+
+            throw new InternalServerErrorException(
+                'Error al eliminar la imagen de la actividad',
+            );
         }
     }
 }

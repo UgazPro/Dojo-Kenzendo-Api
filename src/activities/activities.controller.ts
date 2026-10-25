@@ -1,17 +1,43 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
-import { ActivitiesService } from './activities.service';
-import { ActivityDto, ActivityFilterDto, ActivityImagesDto, AppliedManyStudentsDto, AppliedStudentDto, AuthorizeAppliedDto, ExamDto, ExamStudentsDto, MarkActivityAttendanceDto } from './activities.dto';
+import {
+    Body,
+    Controller,
+    Delete,
+    Get,
+    Param,
+    ParseIntPipe,
+    Post,
+    Put,
+    Query,
+    UploadedFiles,
+    UseInterceptors,
+} from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
-import * as fs from 'fs';
+import { ActivitiesService } from './activities.service';
+import {
+    ActivityDto,
+    ActivityFilterDto,
+    ActivityImagesDto,
+    AppliedManyStudentsDto,
+    AuthorizeAppliedDto,
+    ExamStudentsDto,
+    MarkActivityAttendanceDto,
+} from './activities.dto';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { createImageUploadOptions } from '@/common/upload/image-upload';
 import { Roles } from '@/guards/roles/roles.decorator';
+import { UserTokenDecode } from '@/users/users.dto';
+
+const MANAGE_ACTIVITIES_ROLES = [
+    'Administrador',
+    'Líder Maestro',
+    'Comisión de Grado',
+    'Líder Instructor',
+    'Instructor',
+] as const;
 
 @Controller('activities')
 export class ActivitiesController {
-
-    constructor(private readonly activitiesService: ActivitiesService) { }
+    constructor(private readonly activitiesService: ActivitiesService) {}
 
     @Get()
     getActivities(
@@ -29,161 +55,185 @@ export class ActivitiesController {
         if (endDate) filters.endDate = new Date(endDate);
         if (place) filters.place = place;
         if (name) filters.name = name;
-        if (includePast !== undefined) filters.includePast = includePast === 'true';
+        if (includePast !== undefined) {
+            filters.includePast = includePast === 'true';
+        }
         if (deleted !== undefined) filters.deleted = deleted === 'true';
+
         return this.activitiesService.getActivities(filters);
     }
 
     @Get('/current')
     getCurrentActivity(@Query('dojoId') dojoId?: string) {
-        return this.activitiesService.getCurrentActivity(dojoId ? Number(dojoId) : undefined);
+        return this.activitiesService.getCurrentActivity(
+            dojoId ? Number(dojoId) : undefined,
+        );
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Post()
-    createActivity(@Body() activity: ActivityDto) {
-        return this.activitiesService.createActivity(activity);
+    createActivity(
+        @CurrentUser() user: UserTokenDecode,
+        @Body() activity: ActivityDto,
+    ) {
+        return this.activitiesService.createActivity(activity, user);
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Put('/:id')
     updateActivity(
+        @CurrentUser() user: UserTokenDecode,
         @Param('id', ParseIntPipe) id: number,
         @Body() activity: ActivityDto,
     ) {
-        return this.activitiesService.updateActivity(id, activity);
+        return this.activitiesService.updateActivity(id, activity, user);
     }
 
     @Roles('Administrador')
     @Delete('/:id')
     deleteActivity(
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @Param('id', ParseIntPipe) id: number,
     ) {
         return this.activitiesService.deleteActivity(id, user);
     }
 
-    // Attendance
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Get('/attendance/:activityId')
-    getActivityAttendance(@Param('activityId', ParseIntPipe) activityId: number) {
+    getActivityAttendance(
+        @Param('activityId', ParseIntPipe) activityId: number,
+    ) {
         return this.activitiesService.getActivityAttendance(activityId);
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Post('/attendance/mark')
-    markActivityAttendance(@Body() data: MarkActivityAttendanceDto) {
-        return this.activitiesService.markActivityAttendance(data);
+    markActivityAttendance(
+        @CurrentUser() user: UserTokenDecode,
+        @Body() data: MarkActivityAttendanceDto,
+    ) {
+        return this.activitiesService.markActivityAttendance(data, user);
     }
 
-    // Exams
     @Get('/exams')
     getExams(
+        @CurrentUser() user: UserTokenDecode,
         @Query('activityId') activityId?: string,
         @Query('userId') userId?: string,
         @Query('martialArtId') martialArtId?: string,
     ) {
         return this.activitiesService.getExams(
+            user,
             activityId ? Number(activityId) : undefined,
             userId ? Number(userId) : undefined,
             martialArtId ? Number(martialArtId) : undefined,
         );
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Post('/exams')
-    saveExam(@Body() exam: ExamStudentsDto) {
-        return this.activitiesService.saveExam(exam);
+    saveExam(
+        @CurrentUser() user: UserTokenDecode,
+        @Body() exam: ExamStudentsDto,
+    ) {
+        return this.activitiesService.saveExam(exam, user);
     }
 
-    // Applied students (postulaciones)
     @Get('/applied-students')
     getAppliedStudents(
-        @Query('activityId', new ParseIntPipe({ optional: true })) activityId?: number,
+        @CurrentUser() user: UserTokenDecode,
+        @Query('activityId', new ParseIntPipe({ optional: true }))
+        activityId?: number,
         @Query('userId', new ParseIntPipe({ optional: true })) userId?: number,
-        @Query('martialArtId', new ParseIntPipe({ optional: true })) martialArtId?: number,
+        @Query('martialArtId', new ParseIntPipe({ optional: true }))
+        martialArtId?: number,
     ) {
         return this.activitiesService.getAppliedStudents(
+            user,
             activityId,
             userId,
             martialArtId,
         );
     }
 
-    //Sugerencia de estudiantes para postular a examenes
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Get('/applied-students/suggestions')
     getAppliedStudentSuggestions(
-        @CurrentUser() user,
-        @Query('dojoId', ParseIntPipe) dojoId?: number,
+        @CurrentUser() user: UserTokenDecode,
+        @Query('dojoId', new ParseIntPipe({ optional: true })) dojoId?: number,
     ) {
-        return this.activitiesService.getAppliedStudentSuggestion({dojoId, user});
+        return this.activitiesService.getAppliedStudentSuggestion({
+            dojoId,
+            user,
+        });
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Post('/applied-students')
     createAppliedStudent(
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @Body() data: AppliedManyStudentsDto,
     ) {
         return this.activitiesService.createAppliedStudent(data, user);
     }
 
+    @Roles('Administrador', 'Líder Maestro')
     @Get('/applied-students/pending')
-    getPendingAuthorizations(@CurrentUser() user) {
+    getPendingAuthorizations(@CurrentUser() user: UserTokenDecode) {
         return this.activitiesService.getPendingAuthorizations(user);
     }
 
+    @Roles('Administrador', 'Líder Maestro')
     @Post('/applied-students/authorize')
     authorizeAppliedStudents(
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @Body() data: AuthorizeAppliedDto,
     ) {
         return this.activitiesService.authorizeAppliedStudents(data, user);
     }
 
+    @Roles('Administrador', 'Líder Maestro')
     @Post('/applied-students/reject')
     rejectAppliedStudents(
-        @CurrentUser() user,
+        @CurrentUser() user: UserTokenDecode,
         @Body() data: AuthorizeAppliedDto,
     ) {
         return this.activitiesService.rejectAppliedStudents(data, user);
     }
 
-    // @Put('/applied-students/:id')
-    // updateAppliedStudent(
-    //     @Param('id', ParseIntPipe) id: number,
-    //     @Body() data: AppliedStudentDto,
-    // ) {
-    //     return this.activitiesService.updateAppliedStudent(id, data);
-    // }
-
-    // Images
     @Get('/images/:activityId')
     getActivityImages(@Param('activityId', ParseIntPipe) activityId: number) {
         return this.activitiesService.getActivityImages(activityId);
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Post('/images')
-    @UseInterceptors(FilesInterceptor('images', 10, {
-        storage: diskStorage({
-            destination: (req, file, cb) => {
-                const uploadPath = join(__dirname, '..', '..', '..', 'uploads', 'activities');
-                if (!fs.existsSync(uploadPath)) {
-                    fs.mkdirSync(uploadPath, { recursive: true });
-                }
-                cb(null, uploadPath);
-            },
-            filename: (req, file, cb) => {
-                const uniqueName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname)}`;
-                cb(null, uniqueName);
-            }
-        })
-    }))
+    @UseInterceptors(
+        FilesInterceptor(
+            'images',
+            10,
+            createImageUploadOptions('activities', 10),
+        ),
+    )
     addActivityImages(
+        @CurrentUser() user: UserTokenDecode,
         @Body('activityId', ParseIntPipe) activityId: number,
         @UploadedFiles() files: Express.Multer.File[],
     ) {
-        const urls = files.map(file => `/uploads/activities/${file.filename}`);
+        const urls = files.map(
+            (file) => `/uploads/activities/${file.filename}`,
+        );
         const payload: ActivityImagesDto = { activityId, urls };
-        return this.activitiesService.addActivityImages(payload);
+
+        return this.activitiesService.addActivityImages(payload, user);
     }
 
+    @Roles(...MANAGE_ACTIVITIES_ROLES)
     @Delete('/images/:id')
-    deleteActivityImage(@Param('id', ParseIntPipe) id: number) {
-        return this.activitiesService.deleteActivityImage(id);
+    deleteActivityImage(
+        @CurrentUser() user: UserTokenDecode,
+        @Param('id', ParseIntPipe) id: number,
+    ) {
+        return this.activitiesService.deleteActivityImage(id, user);
     }
 }

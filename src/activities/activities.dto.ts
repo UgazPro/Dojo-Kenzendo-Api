@@ -1,6 +1,18 @@
-import { ExamStatus, TypeActivity } from '@/generated/prisma/enums';
+﻿import { ExamStatus, TypeActivity } from '@/generated/prisma/enums';
 import { Transform, Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsDate, IsEnum, IsNumber, IsOptional, IsString, Max, Min, ValidateNested } from 'class-validator';
+import {
+    ArrayMinSize,
+    IsArray,
+    IsBoolean,
+    IsDate,
+    IsEnum,
+    IsNumber,
+    IsOptional,
+    IsString,
+    Max,
+    Min,
+    ValidateNested,
+} from 'class-validator';
 
 export class ActivityFilterDto {
     @IsOptional()
@@ -13,11 +25,11 @@ export class ActivityFilterDto {
 
     @IsOptional()
     @IsDate()
-    @Transform(({ value }) => value ? new Date(value) : undefined)
+    @Transform(({ value }) => (value ? new Date(value) : undefined))
     startDate?: Date;
     @IsOptional()
     @IsDate()
-    @Transform(({ value }) => value ? new Date(value) : undefined)
+    @Transform(({ value }) => (value ? new Date(value) : undefined))
     endDate?: Date;
 
     @IsOptional()
@@ -66,6 +78,7 @@ export class ActivityDto {
     longitude!: number;
 
     @IsArray()
+    @ArrayMinSize(1)
     @IsNumber({}, { each: true })
     dojoIds!: number[];
 }
@@ -75,12 +88,14 @@ export class MarkActivityAttendanceDto {
     activityId!: number;
 
     @IsArray()
+    @ArrayMinSize(1)
     @IsNumber({}, { each: true })
     userIds!: number[];
 }
 
 export class ExamStudentsDto {
     @IsArray()
+    @ArrayMinSize(1)
     @ValidateNested({ each: true })
     @Type(() => ExamDto)
     exams!: ExamDto[];
@@ -99,10 +114,11 @@ export class ExamDto {
 
 export class AppliedManyStudentsDto {
     @IsArray()
+    @ArrayMinSize(1)
     @ValidateNested({ each: true })
     @Type(() => AppliedStudentDto)
     appliedStudents!: AppliedStudentDto[];
-    
+
     @IsNumber()
     activityId!: number;
 }
@@ -125,6 +141,7 @@ export class AppliedStudentDto {
 
 export class AuthorizeAppliedDto {
     @IsArray()
+    @ArrayMinSize(1)
     @IsNumber({}, { each: true })
     ids!: number[];
 
