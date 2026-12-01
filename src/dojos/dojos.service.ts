@@ -22,12 +22,15 @@ import { ok } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
 import { hasAnyRole, resolveTokenRoleNames } from '@/common/auth/roles';
 import { Prisma } from '@/generated/prisma/client';
+import { AuditService } from '@/audit/audit.service';
+import { AuditAction } from '@/generated/prisma/enums';
 
 @Injectable()
 export class DojosService {
     constructor(
         private readonly prismaService: PrismaService,
         private readonly configService: ConfigService,
+        private readonly auditService: AuditService,
     ) {}
 
     private toSocialMediaJson(
@@ -38,6 +41,18 @@ export class DojosService {
             link: item.link,
             directUrl: item.directUrl,
         })) as Prisma.InputJsonValue;
+    }
+
+    private getDojoSnapshot(id: number) {
+        return this.prismaService.dojos.findUnique({
+            where: { id },
+            include: {
+                dojoMartialArts: true,
+                dojoImages: true,
+                Schedules: true,
+                PaymentMethods: true,
+            },
+        });
     }
 
     private async syncDojoMartialArts(dojoId: number, martialArtIds: number[]) {
@@ -486,7 +501,12 @@ export class DojosService {
         }
     }
 
-    async createDojo(dojoData: DojoDto, logo: string, banner: string) {
+    async createDojo(
+        dojoData: DojoDto,
+        logo: string,
+        banner: string,
+        user: UserTokenDecode,
+    ) {
         try {
             const newDojo = await this.prismaService.$transaction(
                 async (transaction) => {
@@ -537,6 +557,17 @@ export class DojosService {
                 },
             );
 
+            if (newDojo) {
+                await this.auditService.log({
+                    entity: 'Dojo',
+                    entityId: newDojo.id,
+                    action: AuditAction.CREATE,
+                    userId: user.id,
+                    description: `Dojo ${newDojo.dojo} creado`,
+                    after: await this.getDojoSnapshot(newDojo.id),
+                });
+            }
+
             return ok(newDojo, 'Dojo creado correctamente');
         } catch (error) {
             if (error instanceof HttpException) {
@@ -550,10 +581,12 @@ export class DojosService {
     async updateDojo(
         dojoData: DojoDto,
         id: number,
+        user: UserTokenDecode,
         logo?: string,
         banner?: string,
     ) {
         try {
+            const before = await this.getDojoSnapshot(id);
             const dojo = await this.prismaService.dojos.update({
                 where: { id },
                 data: {
@@ -599,9 +632,18 @@ export class DojosService {
 
             await this.syncDojoMartialArts(dojo.id, dojoData.martialArts);
 
-            const dojoUpdated = await this.prismaService.dojos.findUnique({
-                where: { id: dojo.id },
+            const dojoUpdated = await this.getDojoSnapshot(dojo.id);
+
+            await this.auditService.log({
+                entity: 'Dojo',
+                entityId: dojo.id,
+                action: AuditAction.UPDATE,
+                userId: user.id,
+                description: `Dojo ${dojo.dojo} actualizado`,
+                before,
+                after: dojoUpdated,
             });
+
             return ok(dojoUpdated, 'Dojo actualizado correctamente');
         } catch (error) {
             if (error instanceof HttpException) {
@@ -614,10 +656,23 @@ export class DojosService {
         }
     }
 
-    deleteDojo(id: number) {
-        return this.prismaService.dojos.delete({
+    async deleteDojo(id: number, user: UserTokenDecode) {
+        const before = await this.getDojoSnapshot(id);
+        const deleted = await this.prismaService.dojos.delete({
             where: { id },
         });
+
+        await this.auditService.log({
+            entity: 'Dojo',
+            entityId: id,
+            action: AuditAction.DELETE,
+            userId: user.id,
+            description: `Dojo ${deleted.dojo} eliminado`,
+            before,
+            after: deleted,
+        });
+
+        return deleted;
     }
 
     //Schedules
@@ -693,7 +748,10 @@ export class DojosService {
         });
     }
 
-    async createScheduleDojo(schedule: ScheduleDojoDTO) {
+    async createScheduleDojo(
+        schedule: ScheduleDojoDTO,
+        user: UserTokenDecode,
+    ) {
         try {
             for (let index = 0; index < schedule.schedule.length; index++) {
                 const item = schedule.schedule[index];
@@ -732,16 +790,29 @@ export class DojosService {
                 }
             }
 
-            await this.prismaService.schedules.createMany({
-                data: schedule.schedule.map((item) => ({
-                    dojoId: item.dojoId,
-                    day: item.day,
-                    name: item.name,
-                    startTime: item.startTime,
-                    endTime: item.endTime,
-                    martialArtId: item.martialArtId,
-                })),
-            });
+            const createdSchedules =
+                await this.prismaService.schedules.createManyAndReturn({
+                    data: schedule.schedule.map((item) => ({
+                        dojoId: item.dojoId,
+                        day: item.day,
+                        name: item.name,
+                        startTime: item.startTime,
+                        endTime: item.endTime,
+                        martialArtId: item.martialArtId,
+                    })),
+                });
+
+            for (const created of createdSchedules) {
+                await this.auditService.log({
+                    entity: 'Schedule',
+                    entityId: created.id,
+                    action: AuditAction.CREATE,
+                    userId: user.id,
+                    description: `Horario "${created.name}" creado para el dojo ${created.dojoId}`,
+                    after: created,
+                    metadata: { dojoId: created.dojoId },
+                });
+            }
 
             const scheduleUpdated = await this.prismaService.schedules.findMany(
                 {
@@ -775,8 +846,21 @@ export class DojosService {
         }
     }
 
-    async updateScheduleDojo(schedule: ScheduleDojoDTO) {
+    async updateScheduleDojo(
+        schedule: ScheduleDojoDTO,
+        user: UserTokenDecode,
+    ) {
         try {
+            const beforeSchedules = await this.prismaService.schedules.findMany({
+                where: {
+                    OR: schedule.schedule.map((item) => ({
+                        dojoId: item.dojoId,
+                        day: item.day,
+                        martialArtId: item.martialArtId,
+                    })),
+                },
+            });
+
             for (let index = 0; index < schedule.schedule.length; index++) {
                 const item = schedule.schedule[index];
 
@@ -846,6 +930,34 @@ export class DojosService {
                     });
                 updatedSchedules.push(updatedSchedule);
             }
+
+            for (const item of schedule.schedule) {
+                const affected = beforeSchedules.filter(
+                    (row) =>
+                        row.dojoId === item.dojoId &&
+                        row.day === item.day &&
+                        row.martialArtId === item.martialArtId,
+                );
+
+                for (const row of affected) {
+                    await this.auditService.log({
+                        entity: 'Schedule',
+                        entityId: row.id,
+                        action: AuditAction.UPDATE,
+                        userId: user.id,
+                        description: `Horario "${item.name}" actualizado para el dojo ${item.dojoId}`,
+                        before: row,
+                        after: {
+                            ...row,
+                            name: item.name,
+                            startTime: item.startTime,
+                            endTime: item.endTime,
+                        },
+                        metadata: { dojoId: item.dojoId },
+                    });
+                }
+            }
+
             return ok(
                 updatedSchedules,
                 'Horario del dojo actualizado correctamente',
@@ -864,7 +976,6 @@ export class DojosService {
     async deleteScheduleDojo(id: number, user: UserTokenDecode) {
         const schedule = await this.prismaService.schedules.findUnique({
             where: { id },
-            select: { dojoId: true },
         });
 
         if (!schedule) {
@@ -877,6 +988,17 @@ export class DojosService {
             await this.prismaService.schedules.delete({
                 where: { id },
             });
+
+            await this.auditService.log({
+                entity: 'Schedule',
+                entityId: id,
+                action: AuditAction.DELETE,
+                userId: user.id,
+                description: `Horario "${schedule.name}" eliminado del dojo ${schedule.dojoId}`,
+                before: schedule,
+                metadata: { dojoId: schedule.dojoId },
+            });
+
             return ok(null, 'Horario del dojo eliminado correctamente');
         } catch (err) {
             if (err instanceof HttpException) {
@@ -937,6 +1059,31 @@ export class DojosService {
                 },
             });
 
+            await this.auditService.log({
+                entity: 'User',
+                entityId: data.userId,
+                action: AuditAction.UPDATE,
+                userId: user.id,
+                description: `Rol de Instructor asignado a ${findUser.name} ${findUser.lastName}`,
+                before: {
+                    ...findUser,
+                    password: undefined,
+                    roles: findUser.roles.map((role) => role.rol.rol),
+                },
+                after: {
+                    ...findUser,
+                    password: undefined,
+                    roles: [
+                        ...findUser.roles.map((role) => role.rol.rol),
+                        'Instructor',
+                    ],
+                },
+                metadata: {
+                    dojoId: findUser.dojoId,
+                    role: 'Instructor',
+                },
+            });
+
             return ok(null, 'Rol de Instructor asignado correctamente');
         } catch (error) {
             if (error instanceof HttpException) {
@@ -968,16 +1115,30 @@ export class DojosService {
         }
     }
 
-    async addDojoImages(data: DojoImagesDto) {
+    async addDojoImages(data: DojoImagesDto, user: UserTokenDecode) {
         try {
-            const created = await this.prismaService.dojoImages.createMany({
-                data: data.urls.map((url) => ({
-                    dojoId: data.dojoId,
-                    type: data.type,
-                    url,
-                })),
-                skipDuplicates: true,
-            });
+            const created =
+                await this.prismaService.dojoImages.createManyAndReturn({
+                    data: data.urls.map((url) => ({
+                        dojoId: data.dojoId,
+                        type: data.type,
+                        url,
+                    })),
+                    skipDuplicates: true,
+                });
+
+            for (const image of created) {
+                await this.auditService.log({
+                    entity: 'DojoImage',
+                    entityId: image.id,
+                    action: AuditAction.CREATE,
+                    userId: user.id,
+                    description: `Imagen de dojo agregada (${data.type})`,
+                    after: image,
+                    metadata: { dojoId: data.dojoId, type: data.type },
+                });
+            }
+
             return ok(created, 'Imágenes agregadas correctamente');
         } catch (err) {
             if (err instanceof HttpException) {
@@ -993,7 +1154,6 @@ export class DojosService {
     async deleteDojoImage(id: number, user: UserTokenDecode) {
         const image = await this.prismaService.dojoImages.findUnique({
             where: { id },
-            select: { dojoId: true },
         });
 
         if (!image) {
@@ -1004,6 +1164,17 @@ export class DojosService {
 
         try {
             await this.prismaService.dojoImages.delete({ where: { id } });
+
+            await this.auditService.log({
+                entity: 'DojoImage',
+                entityId: id,
+                action: AuditAction.DELETE,
+                userId: user.id,
+                description: `Imagen de dojo eliminada (${image.type})`,
+                before: image,
+                metadata: { dojoId: image.dojoId },
+            });
+
             return ok(null, 'Imagen eliminada correctamente');
         } catch (err) {
             if (err instanceof HttpException) {

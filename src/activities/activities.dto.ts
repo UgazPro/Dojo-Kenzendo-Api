@@ -94,6 +94,9 @@ export class MarkActivityAttendanceDto {
 }
 
 export class ExamStudentsDto {
+    @IsNumber()
+    activityId!: number;
+
     @IsArray()
     @ArrayMinSize(1)
     @ValidateNested({ each: true })

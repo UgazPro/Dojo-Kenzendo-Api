@@ -16,6 +16,8 @@ import {
     ROLE_HIERARCHY,
 } from '@/common/auth/roles';
 import { ok } from '../utilities/base.dto';
+import { AuditService } from '@/audit/audit.service';
+import { AuditAction } from '@/generated/prisma/enums';
 
 const MANAGE_USERS_ROLES = [
     'Administrador',
@@ -28,7 +30,10 @@ const MANAGE_ROLES_ROLES = ['Administrador', 'Líder Maestro'] as const;
 
 @Injectable()
 export class UsersService {
-    constructor(private prismaService: PrismaService) {}
+    constructor(
+        private prismaService: PrismaService,
+        private readonly auditService: AuditService,
+    ) {}
 
     private async getUserRoleNames(user: UserTokenDecode): Promise<string[]> {
         const fromToken = resolveTokenRoleNames(user);
@@ -568,6 +573,19 @@ export class UsersService {
             },
         );
 
+        await this.auditService.log({
+            entity: 'User',
+            entityId: userCreated.id,
+            action: AuditAction.CREATE,
+            userId: currentUser.id,
+            description: `Usuario ${userCreated.name} ${userCreated.lastName} creado`,
+            after: {
+                ...userCreated,
+                roles: this.normalizeRoles(userCreated.roles),
+            },
+            metadata: { dojoId },
+        });
+
         return ok(
             {
                 ...userCreated,
@@ -607,6 +625,15 @@ export class UsersService {
                 mustChangePassword: false,
                 tokenVersion: { increment: 1 },
             },
+        });
+
+        await this.auditService.log({
+            entity: 'User',
+            entityId: user.id,
+            action: AuditAction.UPDATE,
+            userId: user.id,
+            description: 'Contraseña de usuario actualizada',
+            metadata: { field: 'password' },
         });
 
         return ok(null, 'Contraseña actualizada correctamente');
@@ -680,6 +707,11 @@ export class UsersService {
             ? await bcrypt.hash(user.password, 12)
             : undefined;
 
+        const before = await this.prismaService.users.findUnique({
+            where: { id },
+            select: this.buildUserResponseSelect(),
+        });
+
         const userUpdated = await this.prismaService.$transaction(
             async (transaction) => {
                 const updated = await transaction.users.update({
@@ -742,6 +774,25 @@ export class UsersService {
             },
         );
 
+        await this.auditService.log({
+            entity: 'User',
+            entityId: id,
+            action: AuditAction.UPDATE,
+            userId: currentUser.id,
+            description: `Usuario ${userUpdated.name} ${userUpdated.lastName} actualizado`,
+            before,
+            after: {
+                ...userUpdated,
+                roles: this.normalizeRoles(userUpdated.roles),
+            },
+            metadata: {
+                dojoId: targetUser.dojoId,
+                rolesUpdated: Boolean(user.rolIds?.length),
+                ranksUpdated: Boolean(user.martialArtRank?.length),
+                passwordUpdated: Boolean(password),
+            },
+        });
+
         return ok(
             {
                 ...userUpdated,
@@ -793,6 +844,11 @@ export class UsersService {
             }
         }
 
+        const before = await this.prismaService.users.findUnique({
+            where: { id },
+            select: this.buildUserResponseSelect(),
+        });
+
         await this.prismaService.users.update({
             where: { id },
             data: {
@@ -800,6 +856,17 @@ export class UsersService {
                 active: false,
                 tokenVersion: { increment: 1 },
             },
+        });
+
+        await this.auditService.log({
+            entity: 'User',
+            entityId: id,
+            action: AuditAction.DELETE,
+            userId: currentUser.id,
+            description: `Usuario ${before?.name ?? id} ${before?.lastName ?? ''} eliminado`,
+            before,
+            after: before ? { ...before, deleted: true, active: false } : null,
+            metadata: { dojoId: targetUser.dojoId },
         });
 
         return ok(null, 'Usuario eliminado correctamente');

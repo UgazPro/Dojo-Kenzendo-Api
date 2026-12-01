@@ -146,37 +146,43 @@ model Ranks {
 //--------------------//------Users/Students--------//--------------------//
 
 model Users {
-  id                 Int                  @id @default(autoincrement())
-  identification     String               @unique
-  name               String
-  lastName           String
-  password           String
-  email              String               @unique
-  username           String               @unique
-  address            String
-  phone              String
-  sex                String               @default("Masculino")
-  dojoId             Int
-  birthday           DateTime
-  profileImg         String
-  active             Boolean
-  deleted            Boolean
-  tokenVersion       Int                  @default(0)
-  mustChangePassword Boolean              @default(true)
-  createdAt          DateTime             @default(now())
-  enrollmentDate     DateTime
-  activityAttendance ActivityAttendance[]
-  AppliedStudents    AppliedStudents[]
-  markedBy           DojoAttendance[]     @relation("markedBy")
-  Exams              Exams[]
-  Payments           Payments[]
-  representedUsers   Representatives[]    @relation("Representative")
-  student            Representatives[]    @relation("Students")
-  dojo               Dojos                @relation(fields: [dojoId], references: [id])
-  userRanks          UserRanks[]
-  dojoAttendances    DojoAttendance[]
-  directives         Directive[]
-  roles              UserRoles[]
+  id                        Int                  @id @default(autoincrement())
+  identification            String               @unique
+  name                      String
+  lastName                  String
+  password                  String
+  email                     String               @unique
+  username                  String               @unique
+  address                   String
+  phone                     String
+  sex                       String               @default("Masculino")
+  dojoId                    Int
+  birthday                  DateTime
+  profileImg                String
+  active                    Boolean
+  deleted                   Boolean
+  tokenVersion              Int                  @default(0)
+  mustChangePassword        Boolean              @default(true)
+  createdAt                 DateTime             @default(now())
+  enrollmentDate            DateTime
+  activityAttendance        ActivityAttendance[]
+  AppliedStudents           AppliedStudents[]    @relation("AppliedStudentUser")
+  appliedStudentsApplied    AppliedStudents[]    @relation("AppliedStudentAppliedBy")
+  appliedStudentsAuthorized AppliedStudents[]    @relation("AppliedStudentAuthorizedBy")
+  markedBy                  DojoAttendance[]     @relation("markedBy")
+  Exams                     Exams[]              @relation("ExamUser")
+  examsEvaluated            Exams[]              @relation("ExamEvaluatedBy")
+  examsApplied              Exams[]              @relation("ExamUserApplied")
+  examsAuthorized           Exams[]              @relation("ExamUserAuthorized")
+  auditLogs                 AuditLogs[]          @relation("AuditLogUser")
+  Payments                  Payments[]
+  representedUsers          Representatives[]    @relation("Representative")
+  student                   Representatives[]    @relation("Students")
+  dojo                      Dojos                @relation(fields: [dojoId], references: [id])
+  userRanks                 UserRanks[]
+  dojoAttendances           DojoAttendance[]
+  directives                Directive[]
+  roles                     UserRoles[]
 
   @@index([dojoId])
   @@index([dojoId, deleted, active])
@@ -211,8 +217,8 @@ model Representatives {
 }
 
 model Roles {
-  id    Int     @id @default(autoincrement())
-  rol   String  @unique
+  id    Int         @id @default(autoincrement())
+  rol   String      @unique
   users UserRoles[]
 }
 
@@ -313,19 +319,26 @@ model Exams {
   previousRankId Int
   ranksId        Int
   activityId     Int
+  evaluatedById  Int?
+  userApplied    Int?
+  userAuthorized Int?
   date           DateTime    @default(now())
   status         ExamStatus  @default(Aprobado) // Pendiente, Aprobado, Reprobado
   activity       Activities  @relation(fields: [activityId], references: [id])
   martialArt     MartialArts @relation(fields: [martialArtId], references: [id])
   ranks          Ranks       @relation("ExamRank", fields: [ranksId], references: [id])
   previousRank   Ranks       @relation("ExamPreviousRank", fields: [previousRankId], references: [id])
-  user           Users       @relation(fields: [userId], references: [id])
+  user           Users       @relation("ExamUser", fields: [userId], references: [id])
+  evaluatedBy    Users?      @relation("ExamEvaluatedBy", fields: [evaluatedById], references: [id])
+  appliedBy      Users?      @relation("ExamUserApplied", fields: [userApplied], references: [id])
+  authorizedBy   Users?      @relation("ExamUserAuthorized", fields: [userAuthorized], references: [id])
   createdAt      DateTime    @default(now())
 
   @@index([userId, martialArtId, createdAt(sort: Desc)])
   @@index([activityId])
   @@index([ranksId])
   @@index([previousRankId])
+  @@index([evaluatedById])
 }
 
 enum ExamStatus {
@@ -341,6 +354,8 @@ model AppliedStudents {
   userId          Int
   ranksId         Int
   activityId      Int
+  userApplied     Int
+  userAuthorized  Int?
   authorized      Boolean     @default(false)
   exceptionMonths Boolean     @default(false)
   customRankId    Int?
@@ -349,14 +364,46 @@ model AppliedStudents {
   activity        Activities  @relation(fields: [activityId], references: [id])
   martialArt      MartialArts @relation(fields: [martialArtId], references: [id])
   ranks           Ranks       @relation(fields: [ranksId], references: [id])
-  user            Users       @relation(fields: [userId], references: [id])
+  user            Users       @relation("AppliedStudentUser", fields: [userId], references: [id])
+  appliedBy       Users       @relation("AppliedStudentAppliedBy", fields: [userApplied], references: [id])
+  authorizedBy    Users?      @relation("AppliedStudentAuthorizedBy", fields: [userAuthorized], references: [id])
   createdAt       DateTime    @default(now())
 
   @@unique([activityId, userId, martialArtId])
   @@index([activityId])
   @@index([userId, martialArtId])
   @@index([authorized])
+  @@index([userApplied])
+  @@index([userAuthorized])
   @@index([createdAt(sort: Desc)])
+}
+
+model AuditLogs {
+  id          Int         @id @default(autoincrement())
+  entity      String
+  entityId    Int
+  action      AuditAction
+  userId      Int?
+  description String      @default("")
+  before      Json?
+  after       Json?
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+
+  user Users? @relation("AuditLogUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt(sort: Desc)])
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  AUTHORIZE
+  REJECT
 }
 
 //--------------------//------Payments-------//--------------------//

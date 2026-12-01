@@ -9,6 +9,7 @@ import { UsersModule } from './users/users.module';
 import { DojosModule } from './dojos/dojos.module';
 import { ActivitiesModule } from './activities/activities.module';
 import { PaymentsModule } from './payments/payments.module';
+import { AuditModule } from './audit/audit.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthGuard } from './guards/auth/auth.guard';
 import { RolesGuard } from './guards/roles/roles.guard';
@@ -32,6 +33,7 @@ import { envValidationSchema } from './config/env.validation';
             },
         ]),
         PrismaModule,
+        AuditModule,
         AuthModule,
         UsersModule,
         DojosModule,

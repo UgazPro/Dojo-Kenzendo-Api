@@ -105,6 +105,7 @@ export class DojosController {
         ),
     )
     createDojo(
+        @CurrentUser() user: UserTokenDecode,
         @Body('dojoData') dojoDataRaw: string,
         @UploadedFiles()
         files: { logo?: Express.Multer.File[]; banner?: Express.Multer.File[] },
@@ -123,7 +124,7 @@ export class DojosController {
             );
         }
 
-        return this.dojosService.createDojo(dojoData, logo, banner);
+        return this.dojosService.createDojo(dojoData, logo, banner, user);
     }
 
     @Roles(...MANAGE_DOJOS_ROLES)
@@ -154,13 +155,16 @@ export class DojosController {
             ? `/uploads/dojos/${files.banner[0].filename}`
             : undefined;
 
-        return this.dojosService.updateDojo(dojoData, id, logo, banner);
+        return this.dojosService.updateDojo(dojoData, id, user, logo, banner);
     }
 
     @Roles('Administrador')
     @Delete('/:id')
-    deleteDojo(@Param('id', ParseIntPipe) id: number) {
-        return this.dojosService.deleteDojo(id);
+    deleteDojo(
+        @CurrentUser() user: UserTokenDecode,
+        @Param('id', ParseIntPipe) id: number,
+    ) {
+        return this.dojosService.deleteDojo(id, user);
     }
 
     @Public()
@@ -179,7 +183,7 @@ export class DojosController {
             this.assertDojoAccess(user, item.dojoId);
         }
 
-        return this.dojosService.createScheduleDojo(schedule);
+        return this.dojosService.createScheduleDojo(schedule, user);
     }
 
     @Roles(...MANAGE_SCHEDULES_ROLES)
@@ -192,7 +196,7 @@ export class DojosController {
             this.assertDojoAccess(user, item.dojoId);
         }
 
-        return this.dojosService.updateScheduleDojo(schedule);
+        return this.dojosService.updateScheduleDojo(schedule, user);
     }
 
     @Roles(...MANAGE_SCHEDULES_ROLES)
@@ -226,7 +230,7 @@ export class DojosController {
         const urls = files.map((file) => `/uploads/dojos/${file.filename}`);
         const payload: DojoImagesDto = { dojoId, type, urls };
 
-        return this.dojosService.addDojoImages(payload);
+        return this.dojosService.addDojoImages(payload, user);
     }
 
     @Roles(...MANAGE_DOJOS_ROLES)

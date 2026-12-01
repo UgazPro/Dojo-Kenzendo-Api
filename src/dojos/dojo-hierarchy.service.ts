@@ -10,10 +10,15 @@ import {
 import { ok } from '@/utilities/base.dto';
 import { hasAnyRole } from '@/common/auth/roles';
 import { UserTokenDecode } from '@/users/users.dto';
+import { AuditService } from '@/audit/audit.service';
+import { AuditAction } from '@/generated/prisma/enums';
 
 @Injectable()
 export class DojoHierarchyService {
-    constructor(private readonly prismaService: PrismaService) {}
+    constructor(
+        private readonly prismaService: PrismaService,
+        private readonly auditService: AuditService,
+    ) {}
 
     private async isDescendantOf(
         dojoId: number,
@@ -81,9 +86,26 @@ export class DojoHierarchyService {
                 }
             }
 
+            const before = await this.prismaService.dojos.findUnique({
+                where: { id: dojoId },
+                select: { id: true, dojo: true, parentDojoId: true },
+            });
+
             const updatedDojo = await this.prismaService.dojos.update({
                 where: { id: dojoId },
                 data: { parentDojoId: parentDojoId ?? null },
+            });
+
+            await this.auditService.log({
+                entity: 'Dojo',
+                entityId: dojoId,
+                action: AuditAction.UPDATE,
+                userId: user.id,
+                description:
+                    'Jerarquía del dojo actualizada',
+                before,
+                after: updatedDojo,
+                metadata: { parentDojoId: parentDojoId ?? null },
             });
 
             return ok(
