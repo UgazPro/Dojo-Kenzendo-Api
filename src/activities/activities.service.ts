@@ -624,6 +624,9 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
+              profileImg: true,
             },
           },
           evaluatedBy: {
@@ -638,6 +641,8 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
             },
           },
           authorizedBy: {
@@ -645,6 +650,8 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
             },
           },
           ranks: {
@@ -927,6 +934,8 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
             },
           },
           authorizedBy: {
@@ -934,6 +943,8 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
             },
           },
           ranks: true,
@@ -1438,6 +1449,9 @@ export class ActivitiesService {
             },
             select: {
               id: true,
+              activityId: true,
+              userId: true,
+              martialArtId: true,
               authorizedStatus: true,
               exceptionMonths: true,
               customRankId: true,
@@ -1448,6 +1462,27 @@ export class ActivitiesService {
                   id: true,
                   name: true,
                   lastName: true,
+                  identification: true,
+                  username: true,
+                  profileImg: true,
+                },
+              },
+              appliedBy: {
+                select: {
+                  id: true,
+                  name: true,
+                  lastName: true,
+                  identification: true,
+                  username: true,
+                },
+              },
+              authorizedBy: {
+                select: {
+                  id: true,
+                  name: true,
+                  lastName: true,
+                  identification: true,
+                  username: true,
                 },
               },
               ranks: {
