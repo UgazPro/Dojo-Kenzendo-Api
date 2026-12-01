@@ -689,11 +689,35 @@ export class ActivitiesService {
     try {
       const activity = await this.prismaService.activities.findUnique({
         where: { id: exam.activityId },
-        select: { id: true, name: true, deleted: true },
+        select: {
+          id: true,
+          name: true,
+          date: true,
+          type: true,
+          deleted: true,
+        },
       });
 
       if (!activity || activity.deleted) {
         throw new NotFoundException('Actividad no encontrada');
+      }
+
+      if (activity.type !== 'Examen') {
+        throw new BadRequestException(
+          'La actividad seleccionada no es un examen.',
+        );
+      }
+
+      const activityDay = new Date(activity.date);
+      activityDay.setHours(0, 0, 0, 0);
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      if (activityDay > today) {
+        throw new BadRequestException(
+          `No se puede registrar el resultado del examen "${activity.name}" porque aún no ha ocurrido.`,
+        );
       }
 
       const seenPairs = new Set<string>();
@@ -1104,7 +1128,7 @@ export class ActivitiesService {
         where: {
           userId: { in: userIds },
           martialArtId: { in: martialArtIds },
-          status: 'Aprobado',
+          status: { in: ['Aprobado', 'AprobadoConPenalizacion'] },
         },
         select: {
           userId: true,
@@ -1141,14 +1165,17 @@ export class ActivitiesService {
         select: {
           userId: true,
           martialArtId: true,
+          currentRankId: true,
           penalizedUntil: true,
         },
       });
 
       const penalizedByUserAndMartialArt = new Map<string, Date | null>();
+      const currentRankIdByUserAndMartialArt = new Map<string, number>();
       for (const ur of userRanks) {
         const key = `${ur.userId}-${ur.martialArtId}`;
         penalizedByUserAndMartialArt.set(key, ur.penalizedUntil);
+        currentRankIdByUserAndMartialArt.set(key, ur.currentRankId);
       }
 
       const lastExamByUserAndMartialArt = new Map<
@@ -1172,6 +1199,24 @@ export class ActivitiesService {
       }
       const rankById = new Map(ranks.map((rank) => [rank.id, rank]));
 
+      const ranksByMartialArt = new Map<number, (typeof ranks)[number][]>();
+      for (const rank of ranks) {
+        const list = ranksByMartialArt.get(rank.martialArtId) ?? [];
+        list.push(rank);
+        ranksByMartialArt.set(rank.martialArtId, list);
+      }
+
+      const getNextRank = (martialArtId: number, currentRankId: number) => {
+        const list = ranksByMartialArt.get(martialArtId) ?? [];
+        const currentIndex = list.findIndex(
+          (rank) => rank.id === currentRankId,
+        );
+        if (currentIndex < 0) {
+          return null;
+        }
+        return list[currentIndex + 1] ?? null;
+      };
+
       const studentsSuggestion = students.map((student) => {
         const ageUser = Math.floor(
           (now.getTime() - student.birthday.getTime()) /
@@ -1191,23 +1236,38 @@ export class ActivitiesService {
               penalizedByUserAndMartialArt.get(key) || null;
             const isPenalized = penalizedUntil && penalizedUntil > now;
 
+            const currentRankId =
+              currentRankIdByUserAndMartialArt.get(key) ?? null;
+            const currentRank = currentRankId
+              ? (rankById.get(currentRankId) ?? null)
+              : lastApprovedExam?.ranksId
+                ? (rankById.get(lastApprovedExam.ranksId) ?? null)
+                : null;
+            const baseRankId =
+              lastApprovedExam?.ranksId ?? currentRankId ?? null;
+
             const rankInitial = ageUser > 12 ? 2 : 1;
             const firstRank = firstRankByMartialArt.get(item.martialArtId);
-            const postulationRankId = lastApprovedExam
-              ? lastApprovedExam.ranksId + 1
-              : Number(firstRank?.id) + rankInitial || 1;
-            const postulationRank = rankById.get(postulationRankId) || null;
+            const initialRankId = Number(firstRank?.id) + rankInitial || 1;
+
+            const postulationRank = baseRankId
+              ? getNextRank(item.martialArtId, baseRankId)
+              : (rankById.get(initialRankId) ?? null);
+
+            const hasNextRank = Boolean(postulationRank);
 
             return {
               martialArtId: item.martialArt.id,
               martialArt: item.martialArt.martialArt,
               lastExamDate,
+              currentRank,
               postulationRank,
               penalizedUntil: penalizedUntil || null,
               suggested:
                 hasEnoughEnrollmentTime &&
                 hasEnoughTimeFromLastExam &&
-                !isPenalized,
+                !isPenalized &&
+                hasNextRank,
             };
           },
         );
@@ -1384,6 +1444,17 @@ export class ActivitiesService {
           orderBy: { createdAt: 'desc' },
         });
 
+        // Rango actual registrado para el estudiante en esta arte marcial
+        const currentUserRank = await this.prismaService.userRanks.findUnique({
+          where: {
+            userId_martialArtId: {
+              userId: item.userId,
+              martialArtId: item.martialArtId,
+            },
+          },
+          select: { currentRankId: true },
+        });
+
         //En caso de que no existan examenes, se busca el rango inicial segun el arte marcial
         const findFistRankPostulation =
           await this.prismaService.ranks.findFirst({
@@ -1410,12 +1481,39 @@ export class ActivitiesService {
         if (item.customRankId && canUseExceptions) {
           rankId = item.customRankId;
         } else {
-          //Si es mayor a 12 años, el rango inicial es 2 (Cinturón Blanco Raya Amarillo), si es menor o igual a 12 años, el rango inicial es 1 (Blanco Punta Amarillo)
-          const rankInitial = ageUser > 12 ? 2 : 1;
-          //En caso de tener un examen registrado, se asigna al siguiente rango, de lo contrario, se asigna el rango inicial del arte marcial segun la edad del usuario
-          rankId = findLastExam
-            ? findLastExam.ranksId + 1
-            : Number(findFistRankPostulation?.id) + rankInitial || 1;
+          // Base: último examen aprobado o, si no hay exámenes, el rango actual del estudiante.
+          const baseRankId =
+            findLastExam?.ranksId ?? currentUserRank?.currentRankId ?? null;
+
+          if (baseRankId) {
+            // Buscar el siguiente rango dentro de la misma arte marcial.
+            const nextRank = await this.prismaService.ranks.findFirst({
+              where: {
+                martialArtId: item.martialArtId,
+                id: { gt: baseRankId },
+              },
+              orderBy: { id: 'asc' },
+              select: { id: true },
+            });
+
+            if (!nextRank) {
+              throw new BadRequestException(
+                `El estudiante ${findUser.name} ${findUser.lastName} ya tiene el rango máximo en esta arte marcial.`,
+              );
+            }
+
+            rankId = nextRank.id;
+          } else {
+            if (!findFistRankPostulation) {
+              throw new BadRequestException(
+                'No hay rangos configurados para la arte marcial seleccionada.',
+              );
+            }
+
+            //Si es mayor a 12 años, el rango inicial es 2 (Cinturón Blanco Raya Amarillo), si es menor o igual a 12 años, el rango inicial es 1 (Blanco Punta Amarillo)
+            const rankInitial = ageUser > 12 ? 2 : 1;
+            rankId = Number(findFistRankPostulation.id) + rankInitial || 1;
+          }
         }
 
         preparedApplications.push({

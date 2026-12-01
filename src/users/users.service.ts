@@ -534,8 +534,8 @@ export class UsersService {
             12,
         );
 
-        const userCreated = await this.prismaService.$transaction(
-            async (transaction) => {
+        const { userCreated, createdRanks } =
+            await this.prismaService.$transaction(async (transaction) => {
                 const created = await transaction.users.create({
                     data: {
                         identification: user.identification,
@@ -561,17 +561,24 @@ export class UsersService {
                     select: this.buildUserResponseSelect(),
                 });
 
-                await transaction.userRanks.createMany({
-                    data: user.martialArtRank.map((martialArtRank) => ({
-                        userId: created.id,
-                        martialArtId: martialArtRank.martialArtId,
-                        currentRankId: martialArtRank.rankId,
-                    })),
-                });
+                const createdRanks = user.martialArtRank.length
+                    ? await transaction.userRanks.createManyAndReturn({
+                          data: user.martialArtRank.map((martialArtRank) => ({
+                              userId: created.id,
+                              martialArtId: martialArtRank.martialArtId,
+                              currentRankId: martialArtRank.rankId,
+                          })),
+                          select: {
+                              id: true,
+                              userId: true,
+                              martialArtId: true,
+                              currentRankId: true,
+                          },
+                      })
+                    : [];
 
-                return created;
-            },
-        );
+                return { userCreated: created, createdRanks };
+            });
 
         await this.auditService.log({
             entity: 'User',
@@ -585,6 +592,23 @@ export class UsersService {
             },
             metadata: { dojoId },
         });
+
+        for (const rank of createdRanks) {
+            await this.auditService.log({
+                entity: 'UserRank',
+                entityId: rank.id,
+                action: AuditAction.CREATE,
+                userId: currentUser.id,
+                description: `Rango inicial asignado a ${userCreated.name} ${userCreated.lastName}`,
+                after: rank,
+                metadata: {
+                    targetUserId: userCreated.id,
+                    martialArtId: rank.martialArtId,
+                    previousRankId: null,
+                    newRankId: rank.currentRankId,
+                },
+            });
+        }
 
         return ok(
             {
@@ -712,8 +736,15 @@ export class UsersService {
             select: this.buildUserResponseSelect(),
         });
 
-        const userUpdated = await this.prismaService.$transaction(
-            async (transaction) => {
+        type RankRecord = {
+            id: number;
+            userId: number;
+            martialArtId: number;
+            currentRankId: number;
+        };
+
+        const { userUpdated, rankChanges } =
+            await this.prismaService.$transaction(async (transaction) => {
                 const updated = await transaction.users.update({
                     where: { id },
                     data: {
@@ -748,31 +779,69 @@ export class UsersService {
                     });
                 }
 
+                const rankChanges: Array<{
+                    before: RankRecord | null;
+                    after: RankRecord;
+                }> = [];
+
                 if (user.martialArtRank?.length) {
                     for (const {
                         martialArtId,
                         rankId,
                     } of user.martialArtRank) {
-                        await transaction.userRanks.upsert({
-                            where: {
-                                userId_martialArtId: {
+                        const existingRank =
+                            await transaction.userRanks.findUnique({
+                                where: {
+                                    userId_martialArtId: {
+                                        userId: id,
+                                        martialArtId,
+                                    },
+                                },
+                                select: {
+                                    id: true,
+                                    userId: true,
+                                    martialArtId: true,
+                                    currentRankId: true,
+                                },
+                            });
+
+                        const updatedRank =
+                            await transaction.userRanks.upsert({
+                                where: {
+                                    userId_martialArtId: {
+                                        userId: id,
+                                        martialArtId,
+                                    },
+                                },
+                                update: { currentRankId: rankId },
+                                create: {
                                     userId: id,
                                     martialArtId,
+                                    currentRankId: rankId,
                                 },
-                            },
-                            update: { currentRankId: rankId },
-                            create: {
-                                userId: id,
-                                martialArtId,
-                                currentRankId: rankId,
-                            },
-                        });
+                                select: {
+                                    id: true,
+                                    userId: true,
+                                    martialArtId: true,
+                                    currentRankId: true,
+                                },
+                            });
+
+                        if (
+                            !existingRank ||
+                            existingRank.currentRankId !==
+                                updatedRank.currentRankId
+                        ) {
+                            rankChanges.push({
+                                before: existingRank,
+                                after: updatedRank,
+                            });
+                        }
                     }
                 }
 
-                return updated;
-            },
-        );
+                return { userUpdated: updated, rankChanges };
+            });
 
         await this.auditService.log({
             entity: 'User',
@@ -792,6 +861,51 @@ export class UsersService {
                 passwordUpdated: Boolean(password),
             },
         });
+
+        if (rankChanges.length) {
+            const martialArtIds = [
+                ...new Set(
+                    rankChanges.map((change) => change.after.martialArtId),
+                ),
+            ];
+            const martialArts = await this.prismaService.martialArts.findMany({
+                where: { id: { in: martialArtIds } },
+                select: { id: true, martialArt: true },
+            });
+            const martialArtNames = new Map(
+                martialArts.map((martialArt) => [
+                    martialArt.id,
+                    martialArt.martialArt,
+                ]),
+            );
+
+            for (const change of rankChanges) {
+                const martialArtName =
+                    martialArtNames.get(change.after.martialArtId) ??
+                    'arte marcial';
+
+                await this.auditService.log({
+                    entity: 'UserRank',
+                    entityId: change.after.id,
+                    action: change.before
+                        ? AuditAction.UPDATE
+                        : AuditAction.CREATE,
+                    userId: currentUser.id,
+                    description: change.before
+                        ? `Rango de ${userUpdated.name} ${userUpdated.lastName} actualizado en ${martialArtName}`
+                        : `Rango de ${userUpdated.name} ${userUpdated.lastName} asignado en ${martialArtName}`,
+                    before: change.before,
+                    after: change.after,
+                    metadata: {
+                        targetUserId: id,
+                        martialArtId: change.after.martialArtId,
+                        previousRankId:
+                            change.before?.currentRankId ?? null,
+                        newRankId: change.after.currentRankId,
+                    },
+                });
+            }
+        }
 
         return ok(
             {
