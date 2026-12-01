@@ -4,7 +4,7 @@ import {
   Delete,
   Get,
   Param,
-  ParseBoolPipe,
+  ParseEnumPipe,
   ParseIntPipe,
   Post,
   Put,
@@ -27,6 +27,7 @@ import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { createImageUploadOptions } from '@/common/upload/image-upload';
 import { Roles } from '@/guards/roles/roles.decorator';
 import { UserTokenDecode } from '@/users/users.dto';
+import { AppliedStudentStatus } from '@/generated/prisma/enums';
 
 const MANAGE_ACTIVITIES_ROLES = [
   'Administrador',
@@ -146,15 +147,18 @@ export class ActivitiesController {
     @Query('userId', new ParseIntPipe({ optional: true })) userId?: number,
     @Query('martialArtId', new ParseIntPipe({ optional: true }))
     martialArtId?: number,
-    @Query('authorized', new ParseBoolPipe({ optional: true }))
-    authorized?: boolean,
+    @Query(
+      'authorizedStatus',
+      new ParseEnumPipe(AppliedStudentStatus, { optional: true }),
+    )
+    authorizedStatus?: AppliedStudentStatus,
   ) {
     return this.activitiesService.getAppliedStudents(
       user,
       activityId,
       userId,
       martialArtId,
-      authorized,
+      authorizedStatus,
     );
   }
 
@@ -177,6 +181,15 @@ export class ActivitiesController {
     @Body() data: AppliedManyStudentsDto,
   ) {
     return this.activitiesService.createAppliedStudent(data, user);
+  }
+
+  @Roles('Administrador', 'Líder Maestro')
+  @Get('/applied-students/:id/history')
+  getAppliedStudentHistory(
+    @CurrentUser() user: UserTokenDecode,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.activitiesService.getAppliedStudentHistory(id, user);
   }
 
   @Roles('Administrador', 'Líder Maestro')

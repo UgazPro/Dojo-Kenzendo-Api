@@ -348,31 +348,37 @@ enum ExamStatus {
   AprobadoConPenalizacion
 }
 
+enum AppliedStudentStatus {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
 model AppliedStudents {
-  id              Int         @id @default(autoincrement())
-  martialArtId    Int
-  userId          Int
-  ranksId         Int
-  activityId      Int
-  userApplied     Int
-  userAuthorized  Int?
-  authorized      Boolean     @default(false)
-  exceptionMonths Boolean     @default(false)
-  customRankId    Int?
-  rejectionReason String?
-  rejectedAt      DateTime?
-  activity        Activities  @relation(fields: [activityId], references: [id])
-  martialArt      MartialArts @relation(fields: [martialArtId], references: [id])
-  ranks           Ranks       @relation(fields: [ranksId], references: [id])
-  user            Users       @relation("AppliedStudentUser", fields: [userId], references: [id])
-  appliedBy       Users       @relation("AppliedStudentAppliedBy", fields: [userApplied], references: [id])
-  authorizedBy    Users?      @relation("AppliedStudentAuthorizedBy", fields: [userAuthorized], references: [id])
-  createdAt       DateTime    @default(now())
+  id               Int                  @id @default(autoincrement())
+  martialArtId     Int
+  userId           Int
+  ranksId          Int
+  activityId       Int
+  userApplied      Int
+  userAuthorized   Int?
+  authorizedStatus AppliedStudentStatus @default(PENDING)
+  exceptionMonths  Boolean              @default(false)
+  customRankId     Int?
+  rejectionReason  String?
+  rejectedAt       DateTime?
+  activity         Activities           @relation(fields: [activityId], references: [id])
+  martialArt       MartialArts          @relation(fields: [martialArtId], references: [id])
+  ranks            Ranks                @relation(fields: [ranksId], references: [id])
+  user             Users                @relation("AppliedStudentUser", fields: [userId], references: [id])
+  appliedBy        Users                @relation("AppliedStudentAppliedBy", fields: [userApplied], references: [id])
+  authorizedBy     Users?               @relation("AppliedStudentAuthorizedBy", fields: [userAuthorized], references: [id])
+  createdAt        DateTime             @default(now())
 
   @@unique([activityId, userId, martialArtId])
   @@index([activityId])
   @@index([userId, martialArtId])
-  @@index([authorized])
+  @@index([authorizedStatus])
   @@index([userApplied])
   @@index([userAuthorized])
   @@index([createdAt(sort: Desc)])

@@ -20,7 +20,7 @@ import { ok } from '@/utilities/base.dto';
 import { UserTokenDecode } from '@/users/users.dto';
 import { hasAnyRole, resolveTokenRoleNames } from '@/common/auth/roles';
 import { AuditService } from '@/audit/audit.service';
-import { AuditAction } from '@/generated/prisma/enums';
+import { AppliedStudentStatus, AuditAction } from '@/generated/prisma/enums';
 
 const MANAGER_ROLES = [
   'Administrador',
@@ -220,7 +220,7 @@ export class ActivitiesService {
             },
           },
         },
-        orderBy: { date: 'asc' },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
       });
 
       return activities.map(({ _count, ...activity }) => ({
@@ -715,7 +715,7 @@ export class ActivitiesService {
         where: {
           activityId: exam.activityId,
           OR: examPairs,
-          authorized: true,
+          authorizedStatus: AppliedStudentStatus.APPROVED,
         },
       });
 
@@ -727,8 +727,7 @@ export class ActivitiesService {
       );
 
       const missingApplications = examPairs.filter(
-        (pair) =>
-          !applicationByPair.has(`${pair.userId}-${pair.martialArtId}`),
+        (pair) => !applicationByPair.has(`${pair.userId}-${pair.martialArtId}`),
       );
 
       if (missingApplications.length > 0) {
@@ -736,7 +735,7 @@ export class ActivitiesService {
           .map((item) => `${item.userId}/${item.martialArtId}`)
           .join(', ');
         throw new BadRequestException(
-          `Los siguientes estudiantes no tienen postulaciones autorizadas para esta actividad (usuario/arte marcial): ${missing}. Deben ser aprobadas por un Líder Maestro primero.`,
+          `Los siguientes estudiantes no tienen postulaciones aprobadas para esta actividad (usuario/arte marcial): ${missing}. Deben ser aprobadas por un Líder Maestro o Administrador primero.`,
         );
       }
 
@@ -757,8 +756,7 @@ export class ActivitiesService {
         ]),
       );
       const missingPreviousRank = examPairs.find(
-        (pair) =>
-          !currentRankByPair.has(`${pair.userId}-${pair.martialArtId}`),
+        (pair) => !currentRankByPair.has(`${pair.userId}-${pair.martialArtId}`),
       );
 
       if (missingPreviousRank) {
@@ -767,9 +765,8 @@ export class ActivitiesService {
         );
       }
 
-      const submittedApplications = examPairs.map(
-        (pair) =>
-          applicationByPair.get(`${pair.userId}-${pair.martialArtId}`)!,
+      const submittedApplications = examPairs.map((pair) =>
+        applicationByPair.get(`${pair.userId}-${pair.martialArtId}`)!,
       );
 
       const penalizedUntilDate = new Date();
@@ -787,9 +784,8 @@ export class ActivitiesService {
               ranksId: item.ranksId,
               activityId: item.activityId,
               status:
-                examStatusByPair.get(
-                  `${item.userId}-${item.martialArtId}`,
-                ) ?? 'Pendiente',
+                examStatusByPair.get(`${item.userId}-${item.martialArtId}`) ??
+                'Pendiente',
               userApplied: item.userApplied,
               userAuthorized: item.userAuthorized,
               evaluatedById: user.id,
@@ -800,10 +796,7 @@ export class ActivitiesService {
             const status = examStatusByPair.get(
               `${item.userId}-${item.martialArtId}`,
             );
-            if (
-              status !== 'Aprobado' &&
-              status !== 'AprobadoConPenalizacion'
-            ) {
+            if (status !== 'Aprobado' && status !== 'AprobadoConPenalizacion') {
               continue;
             }
 
@@ -885,7 +878,7 @@ export class ActivitiesService {
     activityId?: number,
     userId?: number,
     martialArtId?: number,
-    authorized?: boolean,
+    authorizedStatus?: AppliedStudentStatus,
   ) {
     const where: any = {};
     const allowedDojoIds = await this.getAllowedDojoIds(user);
@@ -893,7 +886,7 @@ export class ActivitiesService {
     if (activityId) where.activityId = activityId;
     if (userId) where.userId = userId;
     if (martialArtId) where.martialArtId = martialArtId;
-    if (authorized !== undefined) where.authorized = authorized;
+    if (authorizedStatus) where.authorizedStatus = authorizedStatus;
 
     if (!this.isManager(user)) {
       where.userId = user.id;
@@ -918,6 +911,9 @@ export class ActivitiesService {
               id: true,
               name: true,
               lastName: true,
+              identification: true,
+              username: true,
+              profileImg: true,
             },
           },
           martialArt: {
@@ -974,6 +970,12 @@ export class ActivitiesService {
         ]),
       );
 
+      const statusPriority: Record<AppliedStudentStatus, number> = {
+        [AppliedStudentStatus.PENDING]: 0,
+        [AppliedStudentStatus.APPROVED]: 1,
+        [AppliedStudentStatus.DECLINED]: 2,
+      };
+
       return applied
         .map((item) => ({
           ...item,
@@ -981,9 +983,17 @@ export class ActivitiesService {
             currentRankByPair.get(`${item.userId}-${item.martialArtId}`) ??
             null,
         }))
-        .sort((a, b) =>
-          a.authorized === b.authorized ? 0 : a.authorized ? 1 : -1,
-        );
+        .sort((a, b) => {
+          const priorityDiff =
+            statusPriority[a.authorizedStatus] -
+            statusPriority[b.authorizedStatus];
+
+          if (priorityDiff !== 0) {
+            return priorityDiff;
+          }
+
+          return b.createdAt.getTime() - a.createdAt.getTime();
+        });
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
@@ -993,6 +1003,16 @@ export class ActivitiesService {
         'Error al obtener las postulaciones',
       );
     }
+  }
+
+  async getAppliedStudentHistory(id: number, user: UserTokenDecode) {
+    await this.assertApplicationsInScope([id], user);
+
+    return this.auditService.findAll({
+      entity: 'AppliedStudent',
+      entityId: id,
+      limit: 100,
+    });
   }
 
   async getAppliedStudentSuggestion({
@@ -1220,6 +1240,32 @@ export class ActivitiesService {
         );
       }
 
+      // Solo se puede postular al examen próximo más cercano.
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      const nextExam = await this.prismaService.activities.findFirst({
+        where: {
+          type: 'Examen',
+          deleted: false,
+          date: { gte: today },
+        },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, date: true },
+      });
+
+      if (!nextExam) {
+        throw new BadRequestException(
+          'No hay exámenes próximos disponibles para postular.',
+        );
+      }
+
+      if (data.activityId !== nextExam.id) {
+        throw new BadRequestException(
+          `Solo se puede postular al examen más próximo: "${nextExam.name}".`,
+        );
+      }
+
       const now = new Date();
       const defaultMinDate = new Date(now);
       defaultMinDate.setMonth(defaultMinDate.getMonth() - 8);
@@ -1265,6 +1311,22 @@ export class ActivitiesService {
         if (!isAdmin && !allowedDojoIds.includes(findUser.dojoId)) {
           throw new ForbiddenException(
             `No tienes permiso para postular al usuario ${findUser.name} ${findUser.lastName}`,
+          );
+        }
+
+        const existingApplication =
+          await this.prismaService.appliedStudents.findFirst({
+            where: {
+              activityId: data.activityId,
+              userId: item.userId,
+              martialArtId: item.martialArtId,
+            },
+            select: { id: true },
+          });
+
+        if (existingApplication) {
+          throw new BadRequestException(
+            `El estudiante ${findUser.name} ${findUser.lastName} ya está postulado a este examen para esta arte marcial.`,
           );
         }
 
@@ -1366,7 +1428,9 @@ export class ActivitiesService {
               userId: item.userId,
               martialArtId: item.martialArtId,
               ranksId: item.rankId,
-              authorized: canAuthorize,
+              authorizedStatus: canAuthorize
+                ? AppliedStudentStatus.APPROVED
+                : AppliedStudentStatus.PENDING,
               exceptionMonths: item.exceptionMonths,
               customRankId: item.customRankId,
               userApplied: item.userApplied,
@@ -1374,7 +1438,7 @@ export class ActivitiesService {
             },
             select: {
               id: true,
-              authorized: true,
+              authorizedStatus: true,
               exceptionMonths: true,
               customRankId: true,
               userApplied: true,
@@ -1406,7 +1470,9 @@ export class ActivitiesService {
           after: created,
           metadata: {
             activityId: data.activityId,
-            authorized: created.authorized,
+            authorizedStatus: created.authorizedStatus,
+            from: null,
+            to: created.authorizedStatus,
           },
         });
       }
@@ -1460,34 +1526,54 @@ export class ActivitiesService {
         where: { id: { in: data.ids } },
       });
 
+      const applicationsToApprove = applications.filter(
+        (application) =>
+          application.authorizedStatus !== AppliedStudentStatus.APPROVED,
+      );
+      const idsToApprove = applicationsToApprove.map(
+        (application) => application.id,
+      );
+
+      if (!idsToApprove.length) {
+        return ok(
+          { authorizedIds: [], unchangedIds: data.ids },
+          'Las postulaciones seleccionadas ya estaban aprobadas',
+        );
+      }
+
       await this.prismaService.$transaction(async (transaction) => {
         await transaction.appliedStudents.updateMany({
-          where: { id: { in: data.ids } },
+          where: { id: { in: idsToApprove } },
           data: {
-            authorized: true,
+            authorizedStatus: AppliedStudentStatus.APPROVED,
             userAuthorized: user.id,
             rejectionReason: null,
             rejectedAt: null,
           },
         });
 
-        for (const application of applications) {
+        for (const application of applicationsToApprove) {
           await this.auditService.log(
             {
               entity: 'AppliedStudent',
               entityId: application.id,
               action: AuditAction.AUTHORIZE,
               userId: user.id,
-              description: 'Postulación autorizada',
+              description: `Postulación aprobada (${application.authorizedStatus} → ${AppliedStudentStatus.APPROVED})`,
               before: application,
               after: {
                 ...application,
-                authorized: true,
+                authorizedStatus: AppliedStudentStatus.APPROVED,
                 userAuthorized: user.id,
                 rejectionReason: null,
                 rejectedAt: null,
               },
-              metadata: { activityId: application.activityId },
+              metadata: {
+                activityId: application.activityId,
+                from: application.authorizedStatus,
+                to: AppliedStudentStatus.APPROVED,
+                changedBy: user.id,
+              },
             },
             transaction,
           );
@@ -1495,8 +1581,11 @@ export class ActivitiesService {
       });
 
       return ok(
-        { authorizedIds: data.ids },
-        `${data.ids.length} postulaciones autorizadas correctamente`,
+        {
+          authorizedIds: idsToApprove,
+          unchangedIds: data.ids.filter((id) => !idsToApprove.includes(id)),
+        },
+        `${idsToApprove.length} postulaciones aprobadas correctamente`,
       );
     } catch (error) {
       if (error instanceof HttpException) {
@@ -1529,40 +1618,58 @@ export class ActivitiesService {
       const applications = await this.prismaService.appliedStudents.findMany({
         where: { id: { in: data.ids } },
       });
+      const applicationsToReject = applications.filter(
+        (application) =>
+          application.authorizedStatus !== AppliedStudentStatus.DECLINED,
+      );
+      const idsToReject = applicationsToReject.map(
+        (application) => application.id,
+      );
+
+      if (!idsToReject.length) {
+        return ok(
+          { rejectedCount: 0, unchangedIds: data.ids },
+          'Las postulaciones seleccionadas ya estaban rechazadas',
+        );
+      }
+
       const rejectedAt = new Date();
       const rejectionReason = data.reason ?? '';
 
       const updated = await this.prismaService.$transaction(
         async (transaction) => {
           const result = await transaction.appliedStudents.updateMany({
-            where: { id: { in: data.ids } },
+            where: { id: { in: idsToReject } },
             data: {
-              authorized: false,
-              userAuthorized: null,
+              authorizedStatus: AppliedStudentStatus.DECLINED,
+              userAuthorized: user.id,
               rejectionReason,
               rejectedAt,
             },
           });
 
-          for (const application of applications) {
+          for (const application of applicationsToReject) {
             await this.auditService.log(
               {
                 entity: 'AppliedStudent',
                 entityId: application.id,
                 action: AuditAction.REJECT,
                 userId: user.id,
-                description: `Postulación rechazada: ${rejectionReason || 'sin motivo indicado'}`,
+                description: `Postulación rechazada (${application.authorizedStatus} → ${AppliedStudentStatus.DECLINED}): ${rejectionReason || 'sin motivo indicado'}`,
                 before: application,
                 after: {
                   ...application,
-                  authorized: false,
-                  userAuthorized: null,
+                  authorizedStatus: AppliedStudentStatus.DECLINED,
+                  userAuthorized: user.id,
                   rejectionReason,
                   rejectedAt,
                 },
                 metadata: {
                   activityId: application.activityId,
+                  from: application.authorizedStatus,
+                  to: AppliedStudentStatus.DECLINED,
                   rejectedBy: user.id,
+                  reason: rejectionReason,
                 },
               },
               transaction,
@@ -1574,7 +1681,10 @@ export class ActivitiesService {
       );
 
       return ok(
-        { rejectedCount: updated.count },
+        {
+          rejectedCount: updated.count,
+          unchangedIds: data.ids.filter((id) => !idsToReject.includes(id)),
+        },
         `${updated.count} postulaciones rechazadas correctamente`,
       );
     } catch (error) {
